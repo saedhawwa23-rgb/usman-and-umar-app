@@ -57,7 +57,12 @@ class CliConnector(
         }
 }
 
-data class HttpTransportResponse(val code: Int, val body: String)
+data class HttpTransportResponse(
+    val code: Int,
+    val body: String,
+    /** The media type returned by the MCP server, including parameters when supplied. */
+    val contentType: String? = null,
+)
 
 /**
  * Posts a JSON body to an MCP-style endpoint and returns the status and body. Open so a caller can
@@ -71,6 +76,8 @@ open class HttpConnectorTransport {
             readTimeout = 60_000
             doInput = true
             doOutput = true
+            // MCP HTTP transports may return either a JSON response or an SSE stream.
+            setRequestProperty("Accept", MCP_ACCEPT_HEADER)
             setRequestProperty("Content-Type", "application/json")
             if (!bearer.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $bearer")
         }
@@ -78,7 +85,15 @@ open class HttpConnectorTransport {
             connection.outputStream.use { it.write(body.toByteArray()) }
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            HttpTransportResponse(code, stream?.bufferedReader()?.use { it.readText() }.orEmpty().take(32_000))
+            HttpTransportResponse(
+                code = code,
+                body = stream?.bufferedReader()?.use { it.readText() }.orEmpty().take(32_000),
+                contentType = connection.contentType,
+            )
         } finally { connection.disconnect() }
+    }
+
+    companion object {
+        const val MCP_ACCEPT_HEADER = "application/json, text/event-stream"
     }
 }

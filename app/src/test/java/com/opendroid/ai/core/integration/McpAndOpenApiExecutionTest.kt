@@ -140,6 +140,35 @@ class McpAndOpenApiExecutionTest {
         }
     }
 
+    @Test
+    fun mcpDiscoveryParsesJsonRpcFromServerSentEvents() = runBlocking {
+        val sse = """
+            event: message
+            data: {"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"search"}]}}
+
+        """.trimIndent()
+        val result = McpToolDiscovery(
+            transport = FixedTransport(HttpTransportResponse(200, sse, "text/event-stream")),
+        ).discover("deepwiki", "https://mcp.deepwiki.com/mcp")
+
+        assertTrue("SSE JSON-RPC response should be accepted: $result", result is McpToolDiscovery.Result.Success)
+        assertEquals("search", (result as McpToolDiscovery.Result.Success).tools.single().name)
+    }
+
+    @Test
+    fun mcpDiscoveryExplainsAcceptHeaderWhenServerReturnsNotAcceptable() = runBlocking {
+        val result = McpToolDiscovery(
+            transport = FixedTransport(HttpTransportResponse(406, "not acceptable")),
+        ).discover("deepwiki", "https://mcp.deepwiki.com/mcp")
+
+        assertTrue(result is McpToolDiscovery.Result.Failure)
+        assertTrue(
+            (result as McpToolDiscovery.Result.Failure).reason.contains(
+                "Accept: application/json, text/event-stream",
+            ),
+        )
+    }
+
     /** Only the socket is replaced: it answers `tools/list` and echoes `tools/call`. */
     private class FakeTransport(
         private val calls: MutableList<String>,
@@ -153,5 +182,11 @@ class McpAndOpenApiExecutionTest {
                 HttpTransportResponse(200, """{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"ok"}]}}""")
             }
         }
+    }
+
+    private class FixedTransport(
+        private val response: HttpTransportResponse,
+    ) : HttpConnectorTransport() {
+        override suspend fun post(url: String, body: String, bearer: String?): HttpTransportResponse = response
     }
 }
