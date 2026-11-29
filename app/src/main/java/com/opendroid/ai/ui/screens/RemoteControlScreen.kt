@@ -416,6 +416,7 @@ private fun RemoteGatewayTab(
     var host by remember { mutableStateOf("") }
     var port by remember { mutableStateOf("8777") }
     var code by remember { mutableStateOf("") }
+    var showAdvancedSecurity by remember { mutableStateOf(false) }
     var width by remember { mutableStateOf("1280") }
     var quality by remember { mutableStateOf("65") }
     var showInputConsent by remember { mutableStateOf(false) }
@@ -469,22 +470,51 @@ private fun RemoteGatewayTab(
     PlatformCard(title = "Computer (desktop agent)", status = deviceStatus) {
         OutlinedTextField(
             value = host, onValueChange = { host = it },
-            label = { Text("Computer address (e.g. 192.168.1.20)") },
+            label = { Text("Host / mesh IP") },
+            placeholder = { Text("100.x.y.z or 192.168.1.x") },
             singleLine = true, modifier = Modifier.fillMaxWidth(),
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = port, onValueChange = { port = it.filter(Char::isDigit) },
-                label = { Text("Port") }, singleLine = true, modifier = Modifier.weight(1f),
+        OutlinedTextField(
+            value = port, onValueChange = { port = it.filter(Char::isDigit).take(5) },
+            label = { Text("Secure agent port") },
+            supportingText = { Text("Default: 8777. This custom transport is not Windows RDP/3389.") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Route through VPN Tunnel", color = colors.textPrimary, fontSize = 13.sp)
+                Text(
+                    if (state.gatewayRunning) "Use the active WireGuard gateway for this connection."
+                    else "Start the gateway in the Gateway tab before enabling this route.",
+                    color = colors.textSecondary, fontSize = 11.sp,
+                )
+            }
+            Switch(
+                checked = state.routeDesktopThroughVpn,
+                onCheckedChange = viewModel::setDesktopRouteThroughVpn,
+                enabled = !state.killSwitchActive && (state.gatewayRunning || !state.routeDesktopThroughVpn),
             )
+        }
+        TextButton(onClick = { showAdvancedSecurity = !showAdvancedSecurity }) {
+            Text(if (showAdvancedSecurity) "HIDE ADVANCED SECURITY" else "ADVANCED SECURITY (OPTIONAL)")
+        }
+        if (showAdvancedSecurity) {
             OutlinedTextField(
-                value = code, onValueChange = { code = it.uppercase() },
-                label = { Text("Pairing code") }, singleLine = true, modifier = Modifier.weight(1f),
+                value = code,
+                onValueChange = { code = it.uppercase().take(64) },
+                label = { Text("One-time pairing code") },
+                supportingText = { Text("Only needed when pairing a new desktop agent. Certificate trust is handled by the secure trust dialog.") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
         Text(
-            "The first secure connection asks whether to trust this computer. Its certificate is " +
-                "then stored in encrypted app storage and checked automatically on every reconnect.",
+            "Enter a host and connect to a previously paired desktop. For a new desktop, open Advanced Security and use PAIR once. " +
+                "The certificate is trusted through the secure dialog and stored encrypted; it is never typed here.",
             color = colors.textSecondary, fontSize = 11.sp,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -496,10 +526,10 @@ private fun RemoteGatewayTab(
                         code,
                     )
                 },
-                enabled = host.isNotBlank() && code.isNotBlank() && !state.desktopConnected,
+                enabled = host.isNotBlank() && code.isNotBlank() && showAdvancedSecurity && !state.desktopConnected,
             ) { Text("PAIR") }
             OutlinedButton(
-                onClick = { viewModel.connectToDesktop(host, port.toIntOrNull() ?: 8777) },
+                onClick = { viewModel.connectToDesktop(host.trim(), port.toIntOrNull() ?: 8777) },
                 enabled = host.isNotBlank() && !state.desktopConnected,
             ) { Text("CONNECT") }
             OutlinedButton(onClick = { viewModel.disconnectDesktop() }, enabled = state.desktopConnected) {
