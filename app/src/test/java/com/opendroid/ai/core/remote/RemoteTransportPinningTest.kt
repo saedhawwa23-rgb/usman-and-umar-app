@@ -107,6 +107,23 @@ class RemoteTransportPinningTest {
     }
 
     @Test
+    fun `trust on first use captures the certificate without manual fingerprint input`() {
+        val (port, server) = startServer()
+
+        val opened = RemoteTransport.openForSession("127.0.0.1", port, RemoteTlsMode.TrustOnFirstUse)
+        try {
+            assertTrue(opened.socket.isConnected)
+            assertEquals(fingerprintOf(certificate()), opened.presentedFingerprint)
+            opened.socket.getOutputStream().write(0)
+            opened.socket.getOutputStream().flush()
+            assertEquals(1, opened.socket.getInputStream().read())
+        } finally {
+            runCatching { opened.socket.close() }
+            runCatching { server.close() }
+        }
+    }
+
+    @Test
     fun `a pinned connection is refused when the fingerprint does not match`() {
         val (port, server) = startServer()
         val wrong = "00".repeat(32)

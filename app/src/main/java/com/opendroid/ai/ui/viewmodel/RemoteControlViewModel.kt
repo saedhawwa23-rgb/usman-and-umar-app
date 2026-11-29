@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.opendroid.ai.core.remote.DesktopSessionState
+import com.opendroid.ai.core.remote.DesktopTrustRequest
 import com.opendroid.ai.core.remote.LanRemoteClient
 import com.opendroid.ai.core.remote.PairedDesktop
 import com.opendroid.ai.core.remote.PairedDesktopStore
@@ -68,6 +69,8 @@ class RemoteControlViewModel @Inject constructor(
         val pendingApproval: RemoteApprovalGate.Pending? = null,
         val message: String? = null,
         val messageIsError: Boolean = false,
+        /** Non-null while a first-use desktop certificate awaits owner confirmation. */
+        val trustRequest: DesktopTrustRequest? = null,
         // Desktop companion agent
         val pairedDesktops: List<PairedDesktop> = emptyList(),
         val desktopConnected: Boolean = false,
@@ -139,6 +142,9 @@ class RemoteControlViewModel @Inject constructor(
     val state: StateFlow<UiState> = mutableState.asStateFlow()
 
     init {
+        desktopClient.onTrustRequested = { request ->
+            mutableState.value = mutableState.value.copy(trustRequest = request)
+        }
         // Files land in the app's own external files dir, which needs no storage permission and is
         // removed with the app. Nothing is written anywhere else.
         desktopClient.onDownloadComplete = { path, bytes ->
@@ -566,6 +572,7 @@ class RemoteControlViewModel @Inject constructor(
             pairingCode = null,
             pairingDeviceId = null,
             pairingExpiresAtMs = 0L,
+            trustRequest = null,
             killSwitchActive = true,
             desktopConnected = false,
             desktopStreaming = false,
@@ -596,7 +603,7 @@ class RemoteControlViewModel @Inject constructor(
      * Pair with a desktop agent running on a computer. The code is the one the agent printed when it
      * started; nothing is stored unless the agent accepts it.
      */
-    fun pairWithDesktop(host: String, port: Int, code: String, certificateFingerprint: String? = null) {
+    fun pairWithDesktop(host: String, port: Int, code: String) {
         if (mutableState.value.killSwitchActive) {
             setMessage("Remote desktop access is disabled by the kill switch.", isError = true)
             return
@@ -605,8 +612,6 @@ class RemoteControlViewModel @Inject constructor(
             setMessage("Disconnect the current desktop before pairing with another.", isError = true)
             return
         }
-        // Pinning needs the fingerprint the desktop printed. Without one the user has chosen a
-        // trusted local network, so plain TCP is used and the message says so.
         activeDesktopHost = host.trim()
         activeDesktopPort = port
         mutableState.value = mutableState.value.copy(
@@ -619,10 +624,7 @@ class RemoteControlViewModel @Inject constructor(
             desktopMonitorCount = 1,
             desktopMonitor = 0,
         )
-        desktopClient.tlsMode = certificateFingerprint
-            ?.takeIf { it.isNotBlank() }
-            ?.let { RemoteTlsMode.Pinned(it) }
-            ?: RemoteTlsMode.Plain
+        desktopClient.tlsMode = RemoteTlsMode.TrustOnFirstUse
         viewModelScope.launch {
             desktopClient.connect(
                 host = host.trim(),
@@ -664,7 +666,7 @@ class RemoteControlViewModel @Inject constructor(
         val known = desktopStore.load().firstOrNull { it.host == host.trim() && it.port == port }
         desktopClient.tlsMode = known?.certificateFingerprint
             ?.let { RemoteTlsMode.Pinned(it) }
-            ?: RemoteTlsMode.Plain
+            ?: RemoteTlsMode.TrustOnFirstUse
         viewModelScope.launch {
             desktopClient.connect(
                 host = host.trim(),
@@ -682,6 +684,16 @@ class RemoteControlViewModel @Inject constructor(
                 onMessage = ::onDesktopMessage,
             )
         }
+    }
+
+    /** Resolve the blocking first-use trust dialog without exposing the fingerprint as an input. */
+    fun resolveDesktopTrust(accepted: Boolean) {
+        mutableState.value = mutableState.value.copy(
+            trustRequest = null,
+            message = if (accepted) "Computer trusted. Completing secure connection…" else "Connection cancelled.",
+            messageIsError = !accepted,
+        )
+        desktopClient.resolveTrust(accepted)
     }
 
     fun disconnectDesktop() {

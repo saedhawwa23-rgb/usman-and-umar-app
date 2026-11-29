@@ -13,21 +13,25 @@ import javax.net.ssl.X509TrustManager
 /**
  * How the phone reaches the desktop agent.
  *
- * The agent presents a self-signed certificate, so there is no CA to chain to. Pinning the
- * certificate's SHA-256 fingerprint is the check that actually matters: it proves the phone is
- * talking to the machine it paired with, and a different certificate on the path fails the
- * handshake before any credential is sent.
+ * Plain TCP remains available only for legacy, explicitly trusted LAN integrations. New desktop
+ * connections use [TrustOnFirstUse] and become [Pinned] after the owner accepts the certificate.
  */
 sealed interface RemoteTlsMode {
-    /** Plain TCP. Only acceptable on loopback or a trusted LAN. */
+    /** Plain TCP, retained only for legacy compatibility and never selected by the new UI. */
     data object Plain : RemoteTlsMode
 
-    /**
-     * TLS with the server certificate pinned to [fingerprintSha256], a lowercase or uppercase hex
-     * string with colons optional (the format `keytool -printcert` prints).
-     */
+    /** TLS that captures the presented leaf certificate for an explicit owner trust decision. */
+    data object TrustOnFirstUse : RemoteTlsMode
+
+    /** TLS with the server certificate pinned to the previously trusted SHA-256 fingerprint. */
     data class Pinned(val fingerprintSha256: String) : RemoteTlsMode
 }
+
+/** Result of opening a desktop socket, including the certificate observed during TOFU. */
+data class OpenedRemoteSocket(
+    val socket: Socket,
+    val presentedFingerprint: String? = null,
+)
 
 /** Normalises a certificate fingerprint so `AA:BB` and `aabb` compare equal. */
 fun normaliseFingerprint(value: String): String =
@@ -39,37 +43,36 @@ fun fingerprintOf(certificate: X509Certificate): String =
         .digest(certificate.encoded)
         .joinToString("") { "%02x".format(it) }
 
-/**
- * Opens the socket for a session.
- *
- * [mode] is resolved against the pairing record: a paired desktop carries the fingerprint it was
- * paired under, so the phone pins without the user copying anything. A first pairing passes the
- * fingerprint the user was shown on the desktop.
- */
 object RemoteTransport {
 
     const val CONNECT_TIMEOUT_MS = 10_000
 
-    fun open(host: String, port: Int, mode: RemoteTlsMode): Socket = when (mode) {
-        is RemoteTlsMode.Plain -> Socket().apply {
-            connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+    /** Backwards-compatible socket-only API used by existing transport tests. */
+    fun open(host: String, port: Int, mode: RemoteTlsMode): Socket =
+        openForSession(host, port, mode).socket
+
+    fun openForSession(host: String, port: Int, mode: RemoteTlsMode): OpenedRemoteSocket = when (mode) {
+        is RemoteTlsMode.Plain -> OpenedRemoteSocket(
+            Socket().apply { connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS) },
+        )
+        is RemoteTlsMode.Pinned -> OpenedRemoteSocket(openTls(host, port, PinningTrustManager(mode.fingerprintSha256)))
+        RemoteTlsMode.TrustOnFirstUse -> {
+            val trustManager = CapturingTrustManager()
+            OpenedRemoteSocket(
+                socket = openTls(host, port, trustManager),
+                presentedFingerprint = trustManager.fingerprint,
+            )
         }
-        is RemoteTlsMode.Pinned -> openPinned(host, port, mode.fingerprintSha256)
     }
 
-    private fun openPinned(host: String, port: Int, expectedFingerprint: String): SSLSocket {
-        val expected = normaliseFingerprint(expectedFingerprint)
-        require(expected.isNotEmpty()) { "A pinned connection needs the desktop's certificate fingerprint" }
-
-        val trustManager = PinningTrustManager(expected)
+    private fun openTls(host: String, port: Int, trustManager: X509TrustManager): SSLSocket {
         val context = SSLContext.getInstance("TLSv1.3").apply {
             init(null, arrayOf(trustManager), null)
         }
         val socket = context.socketFactory.createSocket() as SSLSocket
         socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
-        // The agent's certificate carries CN=opendroid-agent, not the host name, and the
-        // fingerprint pin is the identity check here. Hostname verification would reject every
-        // address (a LAN IP, a DDNS name) the user legitimately reaches the desktop on.
+        // The agent's certificate carries CN=opendroid-agent, not the host name. The fingerprint
+        // is the identity check, so hostname verification would reject valid LAN or mesh IPs.
         val params = socket.sslParameters
         params.endpointIdentificationAlgorithm = null
         socket.sslParameters = params
@@ -78,28 +81,43 @@ object RemoteTransport {
         return socket
     }
 
-    /**
-     * Accepts exactly one certificate: the pinned fingerprint. Everything else is refused.
-     *
-     * Lint flags any custom X509TrustManager because most implementations skip validation.
-     * This one is stricter than the platform default: it compares the leaf against the
-     * fingerprint recorded at pairing time and has no path that returns without checking.
-     */
     @SuppressLint("CustomX509TrustManager")
-    private class PinningTrustManager(private val expected: String) : X509TrustManager {
+    private class CapturingTrustManager : X509TrustManager {
+        @Volatile
+        var fingerprint: String? = null
+            private set
+
         override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
             throw CertificateException("This side is a TLS client; it does not accept client certificates")
         }
 
         override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-            val leaf = chain?.firstOrNull()
-                ?: throw CertificateException("The desktop presented no certificate")
+            val leaf = chain?.firstOrNull() ?: throw CertificateException("The desktop presented no certificate")
+            leaf.checkValidity()
+            fingerprint = fingerprintOf(leaf)
+        }
+
+        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+    }
+
+    /** Accepts exactly one certificate: the fingerprint recorded after the owner trusted it. */
+    @SuppressLint("CustomX509TrustManager")
+    private class PinningTrustManager(expectedFingerprint: String) : X509TrustManager {
+        private val expected = normaliseFingerprint(expectedFingerprint).also {
+            require(it.isNotEmpty()) { "A pinned connection needs the desktop's certificate fingerprint" }
+        }
+
+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+            throw CertificateException("This side is a TLS client; it does not accept client certificates")
+        }
+
+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+            val leaf = chain?.firstOrNull() ?: throw CertificateException("The desktop presented no certificate")
             val actual = fingerprintOf(leaf)
             if (!MessageDigest.isEqual(actual.toByteArray(), expected.toByteArray())) {
                 throw CertificateException(
-                    "The desktop's certificate does not match the paired fingerprint. " +
-                        "Expected $expected but received $actual. The pairing may be stale, or " +
-                        "something is intercepting the connection."
+                    "The desktop's certificate does not match the trusted computer. " +
+                        "The pairing may be stale, or something is intercepting the connection.",
                 )
             }
         }

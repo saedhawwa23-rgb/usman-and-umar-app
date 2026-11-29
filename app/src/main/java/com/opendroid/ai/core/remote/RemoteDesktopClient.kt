@@ -43,6 +43,7 @@ import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CompletableDeferred
 
 /** The phone's view of a desktop session. */
 sealed interface DesktopSessionState {
@@ -53,6 +54,13 @@ sealed interface DesktopSessionState {
     data class Failed(val reason: String) : DesktopSessionState
     data class Closed(val reason: String) : DesktopSessionState
 }
+
+/** Certificate identity awaiting the owner's explicit first-use trust decision. */
+data class DesktopTrustRequest(
+    val host: String,
+    val port: Int,
+    val certificateFingerprint: String,
+)
 
 /** A paired desktop, remembered across app restarts. */
 data class PairedDesktop(
@@ -109,6 +117,11 @@ class RemoteDesktopClient(
     private var output: OutputStream? = null
     private val running = AtomicBoolean(false)
     private val pendingReplies = ConcurrentHashMap<String, (RemoteMessage) -> Unit>()
+    private var pendingTrustDecision: CompletableDeferred<Boolean>? = null
+
+    /** The UI displays a confirmation dialog; no connection continues until it resolves it. */
+    @Volatile
+    var onTrustRequested: (DesktopTrustRequest) -> Unit = {}
 
     /** A download in progress, so chunks can be collected until the final one arrives. */
     private class DownloadTarget(var transferId: String?, val path: String) {
@@ -139,6 +152,8 @@ class RemoteDesktopClient(
      * was shown on the desktop.
      */
     @Volatile
+    // Direct protocol/test callers may explicitly use the legacy plain transport. The production
+    // RemoteControlViewModel always sets TrustOnFirstUse or Pinned before user-facing connects.
     var tlsMode: RemoteTlsMode = RemoteTlsMode.Plain
 
     /** The device id this phone presents; stable across connections so the desktop recognises it. */
@@ -158,7 +173,19 @@ class RemoteDesktopClient(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             onState(DesktopSessionState.Connecting.also { state = it })
-            val sock = RemoteTransport.open(host, port, tlsMode)
+            val opened = RemoteTransport.openForSession(host, port, tlsMode)
+            val observedFingerprint = opened.presentedFingerprint
+            if (tlsMode == RemoteTlsMode.TrustOnFirstUse) {
+                val fingerprint = observedFingerprint
+                    ?: return@withContext fail(onState, "The desktop did not present a certificate")
+                val decision = CompletableDeferred<Boolean>()
+                pendingTrustDecision = decision
+                onState(DesktopSessionState.AwaitingPairing("Waiting for trust confirmation…").also { state = it })
+                onTrustRequested(DesktopTrustRequest(host, port, fingerprint))
+                val trusted = try { decision.await() } finally { pendingTrustDecision = null }
+                if (!trusted) return@withContext fail(onState, "Connection cancelled because this computer was not trusted")
+            }
+            val sock = opened.socket
             socket = sock
             val inStream = sock.getInputStream()
             val outStream = sock.getOutputStream()
@@ -173,7 +200,7 @@ class RemoteDesktopClient(
             }
 
             if (pairingCode != null) {
-                val accepted = pair(inStream, outStream, pairingCode, clientNonce, ack, host, port, onState)
+                val accepted = pair(inStream, outStream, pairingCode, clientNonce, ack, host, port, observedFingerprint, onState)
                 if (!accepted) return@withContext Result.failure(IllegalStateException(state.toString()))
             } else {
                 val known = store.load().firstOrNull { it.host == host && it.port == port }
@@ -183,7 +210,13 @@ class RemoteDesktopClient(
                 // The desktop may have published its gateway key after this phone paired, so pick
                 // up whatever it now advertises rather than requiring a re-pair.
                 if (ack.gatewayPublicKey != known.gatewayPublicKey || ack.gatewayPort != known.gatewayPort) {
-                    store.save(known.copy(gatewayPublicKey = ack.gatewayPublicKey, gatewayPort = ack.gatewayPort))
+                    store.save(known.copy(
+                        certificateFingerprint = known.certificateFingerprint ?: observedFingerprint,
+                        gatewayPublicKey = ack.gatewayPublicKey,
+                        gatewayPort = ack.gatewayPort,
+                    ))
+                } else if (known.certificateFingerprint == null && observedFingerprint != null) {
+                    store.save(known.copy(certificateFingerprint = observedFingerprint))
                 }
             }
 
@@ -204,6 +237,7 @@ class RemoteDesktopClient(
         ack: HelloAck,
         host: String,
         port: Int,
+        observedFingerprint: String?,
         onState: (DesktopSessionState) -> Unit,
     ): Boolean {
         onState(DesktopSessionState.AwaitingPairing("Pairing…").also { state = it })
@@ -216,15 +250,9 @@ class RemoteDesktopClient(
         // Both sides derive the same secret from the code and both nonces; the server nonce
         // travelled in its hello acknowledgement.
         val secret = RemoteCrypto.deriveSecret(code, clientNonce, ack.nonce)
-        val fingerprint = (socket as? javax.net.ssl.SSLSocket)?.let { tls ->
-            runCatching {
-                tls.session.peerCertificates.firstOrNull()
-                    ?.let { fingerprintOf(it as java.security.cert.X509Certificate) }
-            }.getOrNull()
-        }
         store.save(
             PairedDesktop(
-                host, port, deviceId, ack.serverName, secret, fingerprint,
+                host, port, deviceId, ack.serverName, secret, observedFingerprint,
                 gatewayPublicKey = ack.gatewayPublicKey,
                 gatewayPort = ack.gatewayPort,
             )
@@ -394,8 +422,15 @@ class RemoteDesktopClient(
         disconnect("revoked")
     }
 
+    /** Completes the owner-controlled TOFU decision; no fingerprint is accepted from text input. */
+    fun resolveTrust(accepted: Boolean) {
+        pendingTrustDecision?.complete(accepted)
+    }
+
     fun disconnect(reason: String = "closed by the user") {
         running.set(false)
+        pendingTrustDecision?.complete(false)
+        pendingTrustDecision = null
         runCatching { write(Disconnect(reason)) }
         runCatching { socket?.close() }
         socket = null

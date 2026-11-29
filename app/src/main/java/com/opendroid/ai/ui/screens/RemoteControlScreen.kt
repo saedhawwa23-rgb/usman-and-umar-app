@@ -418,10 +418,28 @@ private fun RemoteGatewayTab(
     var code by remember { mutableStateOf("") }
     var width by remember { mutableStateOf("1280") }
     var quality by remember { mutableStateOf("65") }
-    var fingerprint by remember { mutableStateOf("") }
     var showInputConsent by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
     var pointerMoveOnly by remember { mutableStateOf(false) }
+
+    state.trustRequest?.let { request ->
+        AlertDialog(
+            onDismissRequest = { viewModel.resolveDesktopTrust(false) },
+            title = { Text("Trust this computer?") },
+            text = {
+                Text(
+                    "${request.host}:${request.port} presented a new secure identity. " +
+                        "Trust it once to save its certificate securely and use it for future connections?",
+                )
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.resolveDesktopTrust(true) }) { Text("YES") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.resolveDesktopTrust(false) }) { Text("NO") }
+            },
+        )
+    }
 
     PlatformCard(
         title = "Remote gateway (LAN listener)",
@@ -464,19 +482,9 @@ private fun RemoteGatewayTab(
                 label = { Text("Pairing code") }, singleLine = true, modifier = Modifier.weight(1f),
             )
         }
-        OutlinedTextField(
-            value = fingerprint, onValueChange = { fingerprint = it },
-            label = { Text("Desktop certificate SHA-256 (for a secure connection)") },
-            singleLine = true, modifier = Modifier.fillMaxWidth(),
-        )
         Text(
-            if (fingerprint.isBlank()) {
-                "Without a fingerprint the session uses plain TCP. That is fine on a trusted local " +
-                    "network, but use the fingerprint the desktop printed before connecting over the internet."
-            } else {
-                "The desktop certificate will be pinned to this fingerprint, so an impostor cannot " +
-                    "complete the connection."
-            },
+            "The first secure connection asks whether to trust this computer. Its certificate is " +
+                "then stored in encrypted app storage and checked automatically on every reconnect.",
             color = colors.textSecondary, fontSize = 11.sp,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -486,7 +494,6 @@ private fun RemoteGatewayTab(
                         host,
                         port.toIntOrNull() ?: 8777,
                         code,
-                        fingerprint.takeIf { it.isNotBlank() },
                     )
                 },
                 enabled = host.isNotBlank() && code.isNotBlank() && !state.desktopConnected,
