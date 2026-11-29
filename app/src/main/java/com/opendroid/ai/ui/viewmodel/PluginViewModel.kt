@@ -1,7 +1,9 @@
 package com.opendroid.ai.ui.viewmodel
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.opendroid.ai.core.oauth.McpOAuthCoordinator
 import com.opendroid.ai.core.plugin.AgentKind
 import com.opendroid.ai.core.plugin.AgentPreflight
 import com.opendroid.ai.core.plugin.AgentProvider
@@ -30,6 +32,7 @@ import kotlinx.coroutines.launch
 @HiltViewModel
 class PluginViewModel @Inject constructor(
     private val platform: PluginPlatformService,
+    private val oauth: McpOAuthCoordinator,
 ) : ViewModel() {
 
     data class UiState(
@@ -142,13 +145,33 @@ class PluginViewModel @Inject constructor(
     }
 
     /** Discover and connect an MCP server over JSON-RPC `tools/list`. */
-    fun connectMcpServer(pluginId: String, displayName: String, endpoint: String) {
+    fun startMcpOAuth(context: Context, endpoint: String) {
         mutableState.value = mutableState.value.copy(busy = true)
         viewModelScope.launch {
+            val result = oauth.start(context, endpoint)
+            if (result.isFailure) setMessage(result.exceptionOrNull()?.message ?: "Could not start OAuth login", true)
+            mutableState.value = mutableState.value.copy(busy = false)
+        }
+    }
+
+    fun connectMcpServer(pluginId: String, displayName: String, endpoint: String, authType: String, apiKey: String?) {
+        mutableState.value = mutableState.value.copy(busy = true)
+        viewModelScope.launch {
+            val bearer = when (authType) {
+                "OAuth 2.0" -> oauth.bearerForEndpoint(endpoint)
+                "API Key/Bearer Token" -> apiKey?.trim()?.takeIf { it.isNotEmpty() }
+                else -> null
+            }
+            if (authType == "OAuth 2.0" && bearer == null) {
+                setMessage("Please log in with OAuth 2.0 before connecting.", true)
+                mutableState.value = mutableState.value.copy(busy = false)
+                return@launch
+            }
             val outcome = platform.installMcpServer(
                 pluginId = pluginId,
                 displayName = displayName,
                 endpoint = endpoint,
+                bearer = bearer,
                 requestedCapabilities = setOf(PluginCapability.NETWORK_FETCH),
             )
             applyOutcome(outcome)

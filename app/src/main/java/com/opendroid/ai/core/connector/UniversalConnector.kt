@@ -165,8 +165,9 @@ class UniversalToolRegistry @Inject constructor() {
         id: String,
         displayName: String,
         endpoint: String,
-        tools: List<ConnectorTool>
-    ) = register(McpConnector(id, displayName, endpoint, tools))
+        tools: List<ConnectorTool>,
+        bearer: String? = null,
+    ) = register(McpConnector(id, displayName, endpoint, tools, bearer = bearer))
 
     suspend fun execute(
         invocation: ConnectorInvocation,

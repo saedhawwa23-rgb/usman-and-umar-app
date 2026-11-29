@@ -13,9 +13,20 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -111,6 +122,7 @@ fun PluginPlatformScreen(viewModel: PluginViewModel = hiltViewModel()) {
 @Composable
 private fun DiscoverTab(state: PluginViewModel.UiState, viewModel: PluginViewModel) {
     val colors = AppTheme.colors
+    val context = LocalContext.current
     val aiPlatforms = state.plugins.filter { it.kind == com.opendroid.ai.core.plugin.PluginKind.AI_TOOL }
     val mcpServers = state.plugins.filter { PluginInterop.MCP in it.interop }
     val apis = state.plugins.filter {
@@ -143,6 +155,10 @@ private fun DiscoverTab(state: PluginViewModel.UiState, viewModel: PluginViewMod
     ) {
         var name by remember { mutableStateOf("") }
         var endpoint by remember { mutableStateOf("") }
+        var authType by remember { mutableStateOf("None") }
+        var token by remember { mutableStateOf("") }
+        var tokenVisible by remember { mutableStateOf(false) }
+        var authMenuExpanded by remember { mutableStateOf(false) }
         OutlinedTextField(
             value = name, onValueChange = { name = it },
             label = { Text("Display name") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
@@ -151,11 +167,55 @@ private fun DiscoverTab(state: PluginViewModel.UiState, viewModel: PluginViewMod
             value = endpoint, onValueChange = { endpoint = it },
             label = { Text("Endpoint (https://…)") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
         )
+        ExposedDropdownMenuBox(
+            expanded = authMenuExpanded,
+            onExpandedChange = { authMenuExpanded = !authMenuExpanded },
+        ) {
+            OutlinedTextField(
+                value = authType,
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Auth Type") },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(authMenuExpanded) },
+                modifier = Modifier.menuAnchor().fillMaxWidth(),
+            )
+            ExposedDropdownMenu(expanded = authMenuExpanded, onDismissRequest = { authMenuExpanded = false }) {
+                listOf("None", "API Key/Bearer Token", "OAuth 2.0").forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(option) },
+                        onClick = { authType = option; authMenuExpanded = false },
+                    )
+                }
+            }
+        }
+        if (authType == "API Key/Bearer Token") {
+            OutlinedTextField(
+                value = token,
+                onValueChange = { token = it },
+                label = { Text("Bearer Token / API Key") },
+                singleLine = true,
+                visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { tokenVisible = !tokenVisible }) {
+                        Icon(if (tokenVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, "Show or hide token")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else if (authType == "OAuth 2.0") {
+            BrandOutlineButton(
+                text = "LOG IN WITH OAUTH 2.0",
+                onClick = { viewModel.startMcpOAuth(context, endpoint.trim()) },
+                enabled = endpoint.trim().startsWith("https://"),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text("The browser login uses OAuth 2.0 authorization code + PKCE. The access token is encrypted on-device.", color = colors.textSecondary, fontSize = 11.sp)
+        }
         BrandButton(
             text = "DISCOVER & CONNECT",
             onClick = {
                 val id = name.trim().lowercase().replace(Regex("[^a-z0-9._-]"), "_").take(64).ifBlank { "mcp_server" }
-                viewModel.connectMcpServer(id, name.trim().ifBlank { "MCP server" }, endpoint.trim())
+                viewModel.connectMcpServer(id, name.trim().ifBlank { "MCP server" }, endpoint.trim(), authType, token)
             },
             enabled = endpoint.trim().startsWith("http") && name.isNotBlank(),
             modifier = Modifier.fillMaxWidth(),

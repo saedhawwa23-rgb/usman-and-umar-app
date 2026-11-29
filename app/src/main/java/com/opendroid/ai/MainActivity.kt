@@ -11,6 +11,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import com.opendroid.ai.core.oauth.McpOAuthCoordinator
+import kotlinx.coroutines.launch
 import com.opendroid.ai.core.service.OpenDroidService
 import com.opendroid.ai.data.repository.SettingsRepository
 import com.opendroid.ai.ui.OpenDroidNavigation
@@ -28,10 +31,12 @@ class MainActivity : ComponentActivity() {
     }
 
     @Inject lateinit var settingsRepository: SettingsRepository
+    @Inject lateinit var mcpOAuthCoordinator: McpOAuthCoordinator
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableUsmanAndUmarEdgeToEdge(isDarkTheme = true)
         super.onCreate(savedInstanceState)
+        handleOAuthRedirect(intent)
 
         // Start foreground assistant service only if RECORD_AUDIO permission is granted
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -58,6 +63,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOAuthRedirect(intent)
+    }
+
+    private fun handleOAuthRedirect(intent: android.content.Intent?) {
+        if (intent?.data?.toString()?.startsWith(McpOAuthCoordinator.REDIRECT_URI) != true) return
+        lifecycleScope.launch { mcpOAuthCoordinator.handleRedirect(intent) }
     }
 
     override fun onDestroy() {

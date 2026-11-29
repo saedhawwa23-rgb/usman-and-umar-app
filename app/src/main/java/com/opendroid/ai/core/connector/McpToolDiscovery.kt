@@ -38,7 +38,9 @@ class McpToolDiscovery(
             .getOrElse { return Result.Failure("MCP discovery request failed: ${it.message ?: it::class.simpleName}") }
         if (response.code !in 200..299) {
             val accept = HttpConnectorTransport.MCP_ACCEPT_HEADER
-            return if (response.code == 406) {
+            return if (response.code == 401 || response.code == 403) {
+                Result.Failure(McpConnector.AUTH_FAILURE_MESSAGE)
+            } else if (response.code == 406) {
                 Result.Failure("MCP server returned HTTP 406 (Accept: $accept)")
             } else {
                 Result.Failure("MCP server returned HTTP ${response.code}")
@@ -88,7 +90,7 @@ class McpToolDiscovery(
         bearer: String? = null,
     ): kotlin.Result<List<String>> = when (val result = discover(connectorId, endpoint, bearer)) {
         is Result.Success -> {
-            registry.registerMcp(connectorId, displayName, endpoint, result.tools)
+            registry.registerMcp(connectorId, displayName, endpoint, result.tools, bearer)
             kotlin.Result.success(result.tools.map { it.qualifiedName })
         }
         is Result.Failure -> kotlin.Result.failure(IllegalStateException(result.reason))

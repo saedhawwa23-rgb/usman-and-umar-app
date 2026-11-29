@@ -106,6 +106,7 @@ class PluginPlatformService(
         pluginId: String,
         displayName: String,
         endpoint: String,
+        bearer: String? = null,
         requestedCapabilities: Set<PluginCapability>,
         risk: PluginRisk = PluginRisk.HIGH,
         expiry: GrantExpiry = GrantExpiry.DAYS_30,
@@ -126,7 +127,7 @@ class PluginPlatformService(
             is PluginAuthorization.Denied -> return Outcome(false, registration.reason)
             is PluginAuthorization.Allowed -> Unit
         }
-        val discovered = mcpDiscovery.discoverAndRegister(toolRegistry, pluginId, displayName, endpoint)
+        val discovered = mcpDiscovery.discoverAndRegister(toolRegistry, pluginId, displayName, endpoint, bearer)
         if (discovered.isSuccess) {
             runCatching { registry.install(pluginId) }
                 .onFailure { return Outcome(false, it.message ?: "Install failed") }
