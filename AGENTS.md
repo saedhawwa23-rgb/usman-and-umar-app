@@ -37,8 +37,8 @@ Two separate apps live side by side in `/workspace/project`. Do not confuse them
 
 Build: `JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 ANDROID_HOME=/tmp/tools/sdk \
 ANDROID_SDK_ROOT=/tmp/tools/sdk ./gradlew :app:assembleDebug` (and `:app:testDebugUnitTest`).
-Build tools 36.0.0. Unit suite: 956 tests (907 `:app`, 26 `:remote-protocol`, 23
-`:desktop-agent`), all green. Requirement 5 is implemented: `McpToolDiscovery`
+Build tools 36.0.0. Android unit tests run with `:app:testDebugUnitTest`; shared wire-type tests run
+with `:remote-protocol:test`. Requirement 5 is implemented: `McpToolDiscovery`
 (`tools/list` discovery -> `McpConnector` execution) and `OpenApiToolRegistrar`
 (imported operations -> generic `HttpConnector` execution).
 

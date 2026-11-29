@@ -1,7 +1,7 @@
 package com.opendroid.ai
 
-import android.app.Application
 import android.util.Log
+import com.iiordanov.bVNC.App
 import com.opendroid.ai.core.crash.CrashLogRecorder
 import com.opendroid.ai.core.crash.DeviceMetadata
 import com.opendroid.ai.core.crash.OpenDroidCrashHandler
@@ -19,7 +19,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltAndroidApp
-class OpenDroidApp : Application() {
+class OpenDroidApp : App() {
 
     @Inject
     lateinit var memoryManager: MemoryManager

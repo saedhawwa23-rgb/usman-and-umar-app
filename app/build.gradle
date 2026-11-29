@@ -10,6 +10,7 @@ plugins {
 android {
     namespace = 'com.opendroid.ai'
     compileSdk 36
+    ndkVersion '28.2.13676358'
     def instrumentedTestAbi = project.findProperty('instrumentedTestAbi')
 
 
@@ -23,6 +24,9 @@ android {
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+        ndk {
+            abiFilters 'armeabi-v7a', 'arm64-v8a'
         }
     }
 
@@ -223,12 +227,12 @@ room {
 }
 
 dependencies {
-    // The remote-control wire protocol, shared verbatim with the desktop agent so both sides
-    // cannot drift apart.
+    // Vendored GPL-3.0 aRDP/bVNC client. Its RemoteCanvasActivity renders the
+    // embedded RemoteCanvas and the module transitively includes FreeRDPCore.
+    implementation project(':bVNC')
+    implementation 'androidx.multidex:multidex:2.0.1'
+    // Shared protocol DTOs used by the app's remaining phone-side remote actions.
     implementation project(':remote-protocol')
-    // The desktop agent is pulled in for unit tests only, so the Android client is exercised
-    // against the real session handler rather than a re-implementation of it.
-    testImplementation project(':desktop-agent')
     // AndroidX Core & Lifecycle
     // Core 1.19.0 merges the Kotlin extensions into androidx.core:core (making
     // core-ktx an empty compatibility artifact). The AGP 9.1+ half of that

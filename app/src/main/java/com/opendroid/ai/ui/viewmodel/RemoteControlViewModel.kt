@@ -3,7 +3,6 @@ package com.opendroid.ai.ui.viewmodel
 import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.opendroid.ai.core.remote.DesktopSessionState
 import com.opendroid.ai.core.remote.DesktopTrustRequest
 import com.opendroid.ai.core.remote.LanRemoteClient
 import com.opendroid.ai.core.remote.PairedDesktop
@@ -13,28 +12,19 @@ import com.opendroid.ai.core.remote.RemoteDesktopClient
 import com.opendroid.ai.core.remote.RemoteControlCoordinator
 import com.opendroid.ai.core.remote.RemoteRisk
 import com.opendroid.ai.core.remote.RemoteSession
-import com.opendroid.ai.core.remote.RemoteTlsMode
 import com.opendroid.ai.core.remote.gateway.ExitIpVerifier
 import com.opendroid.ai.core.remote.RemoteTransportController
 import com.opendroid.ai.remote.protocol.AppEntry
-import com.opendroid.ai.remote.protocol.AppLaunchResult
-import com.opendroid.ai.remote.protocol.AppList
 import com.opendroid.ai.remote.protocol.ClipboardSet
-import com.opendroid.ai.remote.protocol.ClipboardValue
 import com.opendroid.ai.remote.protocol.FileEntry
-import com.opendroid.ai.remote.protocol.FileList
 import com.opendroid.ai.remote.protocol.InputEvent
-import com.opendroid.ai.remote.protocol.ProtocolError
-import com.opendroid.ai.remote.protocol.RemoteMessage
 import com.opendroid.ai.remote.protocol.ScreenFrameCodec
-import com.opendroid.ai.remote.protocol.ScreenInfo
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.UUID
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -201,10 +191,6 @@ class RemoteControlViewModel @Inject constructor(
 
     private val pairedDesktops: List<PairedDesktop> get() = mutableState.value.pairedDesktops
 
-    @Volatile private var activeDesktopHost: String? = null
-    @Volatile private var activeDesktopPort: Int = 8777
-    private var desktopReconnectJob: Job? = null
-    private var userRequestedDesktopDisconnect = false
 
     /** Turn the LAN listener on so a paired device can reach this phone. */
     fun startListening() {
@@ -564,9 +550,6 @@ class RemoteControlViewModel @Inject constructor(
 
     fun engageKillSwitch() {
         val result = coordinator.engageKillSwitch()
-        desktopReconnectJob?.cancel()
-        desktopReconnectJob = null
-        userRequestedDesktopDisconnect = true
         desktopClient.disconnect("kill switch engaged")
         // Stop accepting remote requests immediately; authentication rejection alone would leave
         // the listener exposed and its status misleadingly marked as on.
@@ -606,118 +589,6 @@ class RemoteControlViewModel @Inject constructor(
     fun secondsRemaining(): Long =
         mutableState.value.pairingExpiresAtMs.takeIf { it > 0 }?.let(coordinator::secondsRemaining) ?: 0L
 
-    // ---- Desktop companion agent ----
-
-    /**
-     * Pair with a desktop agent running on a computer. The code is the one the agent printed when it
-     * started; nothing is stored unless the agent accepts it.
-     */
-    fun pairWithDesktop(host: String, port: Int, code: String) {
-        if (mutableState.value.killSwitchActive) {
-            setMessage("Remote desktop access is disabled by the kill switch.", isError = true)
-            return
-        }
-        if (desktopConnected) {
-            setMessage("Disconnect the current desktop before pairing with another.", isError = true)
-            return
-        }
-        if (host.trim().isBlank()) {
-            setMessage("Enter the computer address first.", isError = true)
-            return
-        }
-        if (code.trim().isBlank()) {
-            setMessage("Open Advanced security to enter the one-time pairing code.", isError = true)
-            return
-        }
-        if (mutableState.value.routeDesktopThroughVpn && !mutableState.value.gatewayRunning) {
-            setMessage("Start the WireGuard gateway before using the VPN route.", isError = true)
-            return
-        }
-        userRequestedDesktopDisconnect = false
-        activeDesktopHost = host.trim()
-        activeDesktopPort = port
-        mutableState.value = mutableState.value.copy(
-            desktopInputAuthorized = false,
-            clipboardSyncEnabled = false,
-            desktopStreaming = false,
-            lastScreenFrame = null,
-            desktopScreenWidth = 0,
-            desktopScreenHeight = 0,
-            desktopMonitorCount = 1,
-            desktopMonitor = 0,
-        )
-        desktopClient.tlsMode = RemoteTlsMode.TrustOnFirstUse
-        viewModelScope.launch {
-            desktopClient.connect(
-                host = host.trim(),
-                port = port,
-                pairingCode = code.trim().uppercase(),
-                onState = ::onDesktopState,
-                onScreenFrame = { frame ->
-                    mutableState.value = mutableState.value.copy(
-                        desktopStreaming = true,
-                        lastScreenFrame = frame,
-                        desktopScreenWidth = frame.width,
-                        desktopScreenHeight = frame.height,
-                    )
-                },
-                onMessage = ::onDesktopMessage,
-            )
-        }
-    }
-
-    /** Connect to a desktop that has already been paired. */
-    fun connectToDesktop(host: String, port: Int) {
-        if (mutableState.value.killSwitchActive) {
-            setMessage("Remote desktop access is disabled by the kill switch.", isError = true)
-            return
-        }
-        if (desktopConnected) return
-        val trimmedHost = host.trim()
-        if (trimmedHost.isBlank()) {
-            setMessage("Enter the computer address first.", isError = true)
-            return
-        }
-        if (mutableState.value.routeDesktopThroughVpn && !mutableState.value.gatewayRunning) {
-            setMessage("Start the WireGuard gateway before using the VPN route.", isError = true)
-            return
-        }
-        userRequestedDesktopDisconnect = false
-        activeDesktopHost = trimmedHost
-        activeDesktopPort = port
-        mutableState.value = mutableState.value.copy(
-            desktopInputAuthorized = false,
-            clipboardSyncEnabled = false,
-            desktopStreaming = false,
-            lastScreenFrame = null,
-            desktopScreenWidth = 0,
-            desktopScreenHeight = 0,
-            desktopMonitorCount = 1,
-            desktopMonitor = 0,
-        )
-        val known = desktopStore.load().firstOrNull { it.host == trimmedHost && it.port == port }
-        desktopClient.tlsMode = known?.certificateFingerprint
-            ?.let { RemoteTlsMode.Pinned(it) }
-            ?: RemoteTlsMode.TrustOnFirstUse
-        viewModelScope.launch {
-            desktopClient.connect(
-                host = host.trim(),
-                port = port,
-                pairingCode = null,
-                onState = ::onDesktopState,
-                onScreenFrame = { frame ->
-                    mutableState.value = mutableState.value.copy(
-                        desktopStreaming = true,
-                        lastScreenFrame = frame,
-                        desktopScreenWidth = frame.width,
-                        desktopScreenHeight = frame.height,
-                    )
-                },
-                onMessage = ::onDesktopMessage,
-            )
-        }
-    }
-
     /** Resolve the blocking first-use trust dialog without exposing the fingerprint as an input. */
     fun resolveDesktopTrust(accepted: Boolean) {
         mutableState.value = mutableState.value.copy(
@@ -729,9 +600,6 @@ class RemoteControlViewModel @Inject constructor(
     }
 
     fun disconnectDesktop() {
-        userRequestedDesktopDisconnect = true
-        desktopReconnectJob?.cancel()
-        desktopReconnectJob = null
         desktopClient.disconnect("disconnected from the phone")
         mutableState.value = mutableState.value.copy(
             desktopInputAuthorized = false,
@@ -778,23 +646,6 @@ class RemoteControlViewModel @Inject constructor(
             else "Remote input disabled.",
             isError = false,
         )
-    }
-
-    fun reconnectDesktop() {
-        if (mutableState.value.killSwitchActive) return
-        val host = activeDesktopHost ?: return setMessage("No desktop endpoint is available to reconnect.", isError = true)
-        val port = activeDesktopPort
-        userRequestedDesktopDisconnect = false
-        desktopReconnectJob?.cancel()
-        desktopClient.disconnect("reconnecting")
-        mutableState.value = mutableState.value.copy(
-            desktopConnected = false, desktopStreaming = false, desktopInputAuthorized = false, lastScreenFrame = null,
-            desktopReconnecting = true,
-        )
-        viewModelScope.launch {
-            kotlinx.coroutines.delay(300)
-            connectToDesktop(host, port)
-        }
     }
 
     /** Select direct LAN access or the already-running embedded WireGuard route. */
@@ -996,137 +847,8 @@ class RemoteControlViewModel @Inject constructor(
     private fun jsonString(value: String): String =
         com.google.gson.JsonPrimitive(value).toString()
 
-    private fun onDesktopState(newState: DesktopSessionState) {
-        val current = mutableState.value
-        mutableState.value = when (newState) {
-            is DesktopSessionState.Connected -> current.copy(
-                desktopConnected = true,
-                desktopReconnecting = false,
-                desktopStreaming = true,
-                desktopMonitor = 0,
-                lastScreenFrame = null,
-                desktopInputAuthorized = false,
-                desktopName = newState.serverName,
-                message = "Connected to ${newState.serverName}.",
-                messageIsError = false,
-            ).also {
-                // ScreenInfo is sent by the agent immediately after authentication. Requesting the
-                // stream here makes connection itself enter the live-view path; the UI shows a
-                // waiting surface until that metadata and the first real frame arrive.
-                desktopClient.requestScreen(AUTO_STREAM_WIDTH, AUTO_STREAM_QUALITY, 0)
-            }
-            is DesktopSessionState.Connecting -> current.copy(
-                message = "Connecting to the desktop…",
-                messageIsError = false,
-            )
-            is DesktopSessionState.AwaitingPairing -> current.copy(
-                message = newState.message,
-                messageIsError = false,
-            )
-            is DesktopSessionState.Failed -> current.copy(
-                desktopConnected = false,
-                desktopReconnecting = false,
-                desktopStreaming = false,
-                desktopInputAuthorized = false,
-                clipboardSyncEnabled = false,
-                lastScreenFrame = null,
-                pairedDesktops = desktopStore.load(),
-                message = newState.reason,
-                messageIsError = true,
-            )
-            is DesktopSessionState.Closed -> current.copy(
-                desktopConnected = false,
-                desktopReconnecting = false,
-                desktopStreaming = false,
-                desktopInputAuthorized = false,
-                clipboardSyncEnabled = false,
-                lastScreenFrame = null,
-                message = if (shouldAutoReconnect(current)) "Connection lost. Reconnecting…" else newState.reason,
-                messageIsError = false,
-            ).also {
-                if (shouldAutoReconnect(current)) scheduleDesktopReconnect()
-            }
-            DesktopSessionState.Idle -> current
-        }
-    }
-
-    private fun onDesktopMessage(message: RemoteMessage) {
-        val current = mutableState.value
-        when (message) {
-            is ScreenInfo -> mutableState.value = current.copy(
-                desktopScreenWidth = message.width,
-                desktopScreenHeight = message.height,
-                desktopMonitorCount = message.monitorCount.coerceIn(1, 32),
-                desktopMonitor = current.desktopMonitor.coerceIn(0, message.monitorCount.coerceAtLeast(1) - 1),
-            )
-            is AppList -> mutableState.value = current.copy(
-                desktopApplications = message.entries,
-                message = "${message.entries.size} application(s) on the desktop.",
-                messageIsError = false,
-            )
-            is AppLaunchResult -> mutableState.value = current.copy(
-                message = if (message.accepted) "The desktop started the application."
-                else "The desktop refused to start it: ${message.reason ?: "no reason given"}",
-                messageIsError = !message.accepted,
-            )
-            is FileList -> mutableState.value = current.copy(
-                remotePath = message.path,
-                remoteEntries = message.entries,
-                message = if (message.entries.isEmpty()) "No files in ${message.path}."
-                else "${message.entries.size} item(s) in ${message.path}.",
-                messageIsError = false,
-            )
-            is ClipboardValue -> mutableState.value = current.copy(
-                desktopClipboard = if (message.available) message.text else null,
-                message = if (message.available) "Received the desktop clipboard (${message.text.length} characters)."
-                else "The desktop clipboard holds no text.",
-                messageIsError = false,
-            )
-            is ProtocolError -> mutableState.value = current.copy(
-                message = "The desktop reported ${message.code}: ${message.message}",
-                messageIsError = true,
-            )
-            else -> Unit
-        }
-    }
-
     private fun setMessage(text: String, isError: Boolean) {
         mutableState.value = mutableState.value.copy(message = text, messageIsError = isError)
     }
 
-    private fun shouldAutoReconnect(current: UiState): Boolean =
-        !userRequestedDesktopDisconnect &&
-            !current.killSwitchActive &&
-            activeDesktopHost != null &&
-            desktopStore.load().any { it.host == activeDesktopHost && it.port == activeDesktopPort }
-
-    private fun scheduleDesktopReconnect() {
-        if (desktopReconnectJob?.isActive == true) return
-        val host = activeDesktopHost ?: return
-        val port = activeDesktopPort
-        desktopReconnectJob = viewModelScope.launch {
-            mutableState.value = mutableState.value.copy(desktopReconnecting = true)
-            var delayMs = 2_000L
-            repeat(8) {
-                if (mutableState.value.killSwitchActive || userRequestedDesktopDisconnect) return@launch
-                kotlinx.coroutines.delay(delayMs)
-                if (mutableState.value.killSwitchActive || userRequestedDesktopDisconnect) return@launch
-                setMessage("Connection lost. Reconnecting…", isError = false)
-                connectToDesktop(host, port)
-                kotlinx.coroutines.delay(1_000L)
-                if (mutableState.value.desktopConnected) {
-                    mutableState.value = mutableState.value.copy(desktopReconnecting = false)
-                    return@launch
-                }
-                delayMs = (delayMs * 2).coerceAtMost(120_000L)
-            }
-            mutableState.value = mutableState.value.copy(desktopReconnecting = false)
-            setMessage("Could not reconnect to the desktop. You can try again.", isError = true)
-        }
-    }
-
-    private companion object {
-        const val AUTO_STREAM_WIDTH = 1280
-        const val AUTO_STREAM_QUALITY = 65
-    }
 }

@@ -26,7 +26,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -35,11 +34,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.opendroid.ai.core.remote.FreeRdpConnection
 import com.opendroid.ai.core.remote.PairedDesktop
 import com.opendroid.ai.core.remote.RemoteSessionState
 import com.opendroid.ai.remote.protocol.FileEntry
@@ -61,32 +61,21 @@ import com.opendroid.ai.ui.theme.AppTheme
 import com.opendroid.ai.ui.viewmodel.RemoteControlViewModel
 
 /**
- * Owner-facing device control: pair a controlling device, run the LAN listener, approve or deny
- * inbound actions, send signed actions to a paired device, and drive a computer that runs the
- * desktop companion agent.
+ * Owner-facing remote access and device control. Windows desktops use the vendored aRDP/FreeRDP
+ * client; separate paired-phone and LAN controls remain available in their own tabs.
  *
  * The LAN listener is off until the owner turns it on and is meant for a trusted private network
  * only: the payload is signed, but the LAN traffic is not encrypted. It does not use a public
  * relay.
  *
- * Controlling a computer works through the desktop agent (see `desktop-agent/`). The agent must be
- * started on the computer first and prints a pairing code; the code is entered here once. After
- * that the phone reconnects with a stored secret.
  */
 @Composable
 fun RemoteControlScreen(viewModel: RemoteControlViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsState()
-    var codeEntry by remember { mutableStateOf("") }
     var transferCode by remember { mutableStateOf("") }
     var host by remember { mutableStateOf("") }
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by remember { mutableIntStateOf(5) }
     val colors = AppTheme.colors
-
-    // Open the real live-view surface as soon as the desktop connection succeeds. This effect only
-    // runs on connection transitions, so the owner can switch tabs freely afterwards.
-    LaunchedEffect(state.desktopConnected) {
-        if (state.desktopConnected) tab = 5
-    }
 
     val activeSessions = state.sessions.count { it.isLive }
     val gatewayStatus = when {
@@ -94,9 +83,6 @@ fun RemoteControlScreen(viewModel: RemoteControlViewModel = hiltViewModel()) {
         state.listening -> "On" to PlatformStatus.HEALTHY
         else -> "Off" to PlatformStatus.IDLE
     }
-    val deviceStatus = if (state.desktopConnected) "Connected" to PlatformStatus.HEALTHY
-    else "Offline" to PlatformStatus.IDLE
-
     Column(Modifier.fillMaxSize()) {
         BrandedRemoteHeader(activeSessions = activeSessions)
         Column(
@@ -127,12 +113,12 @@ fun RemoteControlScreen(viewModel: RemoteControlViewModel = hiltViewModel()) {
             )
 
             when (tab) {
-                0 -> RemoteOverviewTab(state, viewModel, codeEntry, { codeEntry = it }, host, { host = it })
+                0 -> RemoteOverviewTab(state, viewModel, host, { host = it })
                 1 -> RemoteDevicesTab(state, viewModel, transferCode, { transferCode = it })
                 2 -> RemoteTransferTab(state, viewModel)
                 3 -> RemoteTerminalTab(state, viewModel)
                 4 -> RemoteInternetSharingTab(state, viewModel)
-                else -> RemoteGatewayTab(state, viewModel, gatewayStatus, deviceStatus)
+                else -> RemoteGatewayTab(state, viewModel, gatewayStatus)
             }
 
             state.message?.let { message ->
@@ -151,7 +137,7 @@ private fun BrandedRemoteHeader(activeSessions: Int) {
     val colors = AppTheme.colors
     com.opendroid.ai.ui.components.BrandHeader(
         title = "Universal Remote",
-        subtitle = if (activeSessions > 0) "$activeSessions live session(s)" else "Pair, control and transfer",
+        subtitle = if (activeSessions > 0) "$activeSessions live session(s)" else "Remote desktop and device controls",
         icon = Icons.Filled.PhoneAndroid,
         trailing = { LiveDot(if (activeSessions > 0) PlatformStatus.ACTIVE else PlatformStatus.IDLE) },
     )
@@ -161,8 +147,6 @@ private fun BrandedRemoteHeader(activeSessions: Int) {
 private fun RemoteOverviewTab(
     state: RemoteControlViewModel.UiState,
     viewModel: RemoteControlViewModel,
-    codeEntry: String,
-    onCodeEntry: (String) -> Unit,
     host: String,
     onHost: (String) -> Unit,
 ) {
@@ -181,33 +165,6 @@ private fun RemoteOverviewTab(
                 OutlinedButton(onClick = { viewModel.denyPending() }) { Text("DENY") }
             }
         }
-    }
-
-    PlatformCard(
-        title = "Pair this phone",
-        subtitle = "Read the code out to the controlling device",
-        status = if (state.pairingCode != null) "Code live" to PlatformStatus.ACTIVE else "Idle" to PlatformStatus.IDLE,
-    ) {
-        Button(onClick = { viewModel.startPairing() }, enabled = !state.killSwitchActive) { Text("START PAIRING") }
-        state.pairingCode?.let { code ->
-            Text("Pairing code", color = colors.textSecondary, fontSize = 12.sp)
-            Text(code, color = colors.accentCyan, fontSize = 34.sp, fontWeight = FontWeight.Bold)
-            Text(
-                "Single-use, expires after about 5 minutes.",
-                color = colors.textSecondary, fontSize = 11.sp,
-            )
-        }
-        OutlinedTextField(
-            value = codeEntry,
-            onValueChange = { onCodeEntry(it.filter(Char::isDigit).take(6)) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Enter a code from another device") },
-            singleLine = true,
-        )
-        Button(
-            onClick = { viewModel.completePairing(codeEntry); onCodeEntry("") },
-            enabled = codeEntry.length == 6 && !state.killSwitchActive,
-        ) { Text("PAIR") }
     }
 
     PlatformCard(
@@ -409,38 +366,14 @@ private fun RemoteGatewayTab(
     state: RemoteControlViewModel.UiState,
     viewModel: RemoteControlViewModel,
     gatewayStatus: Pair<String, PlatformStatus>,
-    deviceStatus: Pair<String, PlatformStatus>,
 ) {
     val colors = AppTheme.colors
     val context = androidx.compose.ui.platform.LocalContext.current
     var host by remember { mutableStateOf("") }
-    var port by remember { mutableStateOf("8777") }
-    var code by remember { mutableStateOf("") }
-    var showAdvancedSecurity by remember { mutableStateOf(false) }
-    var width by remember { mutableStateOf("1280") }
-    var quality by remember { mutableStateOf("65") }
-    var showInputConsent by remember { mutableStateOf(false) }
-    var fullscreen by remember { mutableStateOf(false) }
-    var pointerMoveOnly by remember { mutableStateOf(false) }
-
-    state.trustRequest?.let { request ->
-        AlertDialog(
-            onDismissRequest = { viewModel.resolveDesktopTrust(false) },
-            title = { Text("Trust this computer?") },
-            text = {
-                Text(
-                    "${request.host}:${request.port} presented a new secure identity. " +
-                        "Trust it once to save its certificate securely and use it for future connections?",
-                )
-            },
-            confirmButton = {
-                Button(onClick = { viewModel.resolveDesktopTrust(true) }) { Text("YES") }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.resolveDesktopTrust(false) }) { Text("NO") }
-            },
-        )
-    }
+    var port by remember { mutableStateOf(FreeRdpConnection.DEFAULT_PORT.toString()) }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
 
     PlatformCard(
         title = "Remote gateway (LAN listener)",
@@ -455,246 +388,73 @@ private fun RemoteGatewayTab(
             fontSize = 12.sp,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = { viewModel.startListening() },
-                enabled = !state.listening && !state.killSwitchActive,
-            ) { Text("START LISTENING") }
+            Button(onClick = { viewModel.startListening() }, enabled = !state.listening && !state.killSwitchActive) {
+                Text("START LISTENING")
+            }
             OutlinedButton(onClick = { viewModel.stopListening() }, enabled = state.listening) { Text("STOP") }
         }
         Text(
-            "The request is signed, but the LAN connection itself is not encrypted. Use only on a trusted network.",
+            "The signed LAN listener is separate from Windows RDP. RDP below connects directly to a host on TCP port 3389 by default.",
             color = colors.textSecondary, fontSize = 11.sp,
         )
     }
 
-    PlatformCard(title = "Computer (desktop agent)", status = deviceStatus) {
+    PlatformCard(
+        title = "Windows Remote Desktop (RDP)",
+        subtitle = "Powered by the vendored aRDP / FreeRDP client",
+        status = if (state.killSwitchActive) "Disabled" to PlatformStatus.ERROR else "Ready" to PlatformStatus.HEALTHY,
+    ) {
         OutlinedTextField(
-            value = host, onValueChange = { host = it },
-            label = { Text("Host / mesh IP") },
-            placeholder = { Text("100.x.y.z or 192.168.1.x") },
-            singleLine = true, modifier = Modifier.fillMaxWidth(),
+            value = host,
+            onValueChange = { host = it.trimStart(); error = null },
+            label = { Text("Host") },
+            placeholder = { Text("computer.example.com or 192.168.1.20") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
-            value = port, onValueChange = { port = it.filter(Char::isDigit).take(5) },
-            label = { Text("Secure agent port") },
-            supportingText = { Text("Default: 8777. This custom transport is not Windows RDP/3389.") },
-            singleLine = true, modifier = Modifier.fillMaxWidth(),
+            value = port,
+            onValueChange = { port = it.filter(Char::isDigit).take(5); error = null },
+            label = { Text("Port") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
         )
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("Route through VPN Tunnel", color = colors.textPrimary, fontSize = 13.sp)
-                Text(
-                    if (state.gatewayRunning) "Use the active WireGuard gateway for this connection."
-                    else "Start the gateway in the Gateway tab before enabling this route.",
-                    color = colors.textSecondary, fontSize = 11.sp,
-                )
-            }
-            Switch(
-                checked = state.routeDesktopThroughVpn,
-                onCheckedChange = viewModel::setDesktopRouteThroughVpn,
-                enabled = !state.killSwitchActive && (state.gatewayRunning || !state.routeDesktopThroughVpn),
-            )
-        }
-        TextButton(onClick = { showAdvancedSecurity = !showAdvancedSecurity }) {
-            Text(if (showAdvancedSecurity) "HIDE ADVANCED SECURITY" else "ADVANCED SECURITY (OPTIONAL)")
-        }
-        if (showAdvancedSecurity) {
-            OutlinedTextField(
-                value = code,
-                onValueChange = { code = it.uppercase().take(64) },
-                label = { Text("One-time pairing code") },
-                supportingText = { Text("Only needed when pairing a new desktop agent. Certificate trust is handled by the secure trust dialog.") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+        OutlinedTextField(
+            value = username,
+            onValueChange = { username = it; error = null },
+            label = { Text("Username") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = password,
+            onValueChange = { password = it; error = null },
+            label = { Text("Password") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        error?.let { Text(it, color = colors.accentRed, fontSize = 12.sp) }
+        Button(
+            onClick = {
+                val selectedPort = port.toIntOrNull()
+                if (host.isBlank()) {
+                    error = "Enter a host name or IP address."
+                } else if (selectedPort == null || selectedPort !in 1..65535) {
+                    error = "Enter a valid TCP port (1–65535)."
+                } else {
+                    runCatching {
+                        FreeRdpConnection.connect(context, host, selectedPort, username, password)
+                    }.onFailure { error = it.message ?: "Could not start the RDP session." }
+                }
+            },
+            enabled = !state.killSwitchActive,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("CONNECT") }
         Text(
-            "Enter a host and connect to a previously paired desktop. For a new desktop, open Advanced Security and use PAIR once. " +
-                "The certificate is trusted through the secure dialog and stored encrypted; it is never typed here.",
+            "Credentials are passed to the aRDP session for this connection and are not saved as an aRDP bookmark.",
             color = colors.textSecondary, fontSize = 11.sp,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = {
-                    viewModel.pairWithDesktop(
-                        host,
-                        port.toIntOrNull() ?: 8777,
-                        code,
-                    )
-                },
-                enabled = host.isNotBlank() && code.isNotBlank() && showAdvancedSecurity && !state.desktopConnected,
-            ) { Text("PAIR") }
-            OutlinedButton(
-                onClick = { viewModel.connectToDesktop(host.trim(), port.toIntOrNull() ?: 8777) },
-                enabled = host.isNotBlank() && !state.desktopConnected,
-            ) { Text("CONNECT") }
-            OutlinedButton(onClick = { viewModel.disconnectDesktop() }, enabled = state.desktopConnected) {
-                Text("DISCONNECT")
-            }
-        }
-        if (state.pairedDesktops.isNotEmpty()) {
-            Text("Paired desktops (authenticated reconnect; no new code needed):", color = colors.textSecondary, fontSize = 12.sp)
-            state.pairedDesktops.forEach { desktop ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("${desktop.serverName} (${desktop.host}:${desktop.port})", color = colors.textSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { viewModel.connectToDesktop(desktop.host, desktop.port) }, enabled = !state.desktopConnected) { Text("CONNECT") }
-                }
-            }
-        }
-        if (state.desktopConnected) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column {
-                    Text("Connected: ${state.desktopName ?: "desktop"}", color = colors.emerald, fontSize = 12.sp)
-                    Text(
-                        if (state.desktopStreaming) "LIVE · ${state.lastScreenFrame?.let { "${it.width}×${it.height}" } ?: "starting stream"} · monitor ${state.desktopMonitor + 1}/${state.desktopMonitorCount}"
-                        else "Session connected · screen stream stopped",
-                        color = colors.textSecondary, fontSize = 11.sp,
-                    )
-                }
-                OutlinedButton(onClick = { viewModel.reconnectDesktop() }) { Text("RECONNECT") }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = { showInputConsent = true }) {
-                    Text(if (state.desktopInputAuthorized) "DISABLE INPUT" else "ENABLE INPUT")
-                }
-                Text(
-                    if (state.desktopInputAuthorized) "Remote input authorized for this session"
-                    else "Screen is view-only until you approve input",
-                    color = if (state.desktopInputAuthorized) colors.emerald else colors.textSecondary,
-                    fontSize = 11.sp, modifier = Modifier.weight(1f),
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = width, onValueChange = { width = it.filter(Char::isDigit).take(4) },
-                    label = { Text("Stream width (px)") }, singleLine = true, modifier = Modifier.weight(1f),
-                )
-                OutlinedTextField(
-                    value = quality, onValueChange = { quality = it.filter(Char::isDigit).take(3) },
-                    label = { Text("JPEG quality 1–100") }, singleLine = true, modifier = Modifier.weight(1f),
-                )
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Monitor ${state.desktopMonitor + 1} of ${state.desktopMonitorCount}", color = colors.textPrimary, fontSize = 12.sp)
-                OutlinedButton(
-                    onClick = { viewModel.selectDesktopMonitor(state.desktopMonitor - 1, width.toIntOrNull() ?: 1280, quality.toIntOrNull() ?: 65) },
-                    enabled = state.desktopMonitor > 0,
-                ) { Text("PREVIOUS") }
-                OutlinedButton(
-                    onClick = { viewModel.selectDesktopMonitor(state.desktopMonitor + 1, width.toIntOrNull() ?: 1280, quality.toIntOrNull() ?: 65) },
-                    enabled = state.desktopMonitor + 1 < state.desktopMonitorCount,
-                ) { Text("NEXT") }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (state.desktopStreaming) {
-                    OutlinedButton(onClick = { viewModel.stopDesktopStream() }) { Text("STOP VIEWING") }
-                } else {
-                    Button(onClick = { viewModel.startDesktopStream(width.toIntOrNull() ?: 1280, quality.toIntOrNull() ?: 65) }) { Text("VIEW SCREEN") }
-                }
-                if (state.desktopStreaming) {
-                    OutlinedButton(onClick = { viewModel.startDesktopStream(width.toIntOrNull() ?: 1280, quality.toIntOrNull() ?: 65) }) { Text("APPLY SETTINGS") }
-                    OutlinedButton(onClick = { fullscreen = true }) { Text("FULLSCREEN") }
-                }
-                OutlinedButton(onClick = { viewModel.listDesktopApplications() }) { Text("LIST APPS") }
-            }
-            state.lastScreenFrame?.let { frame ->
-                Text("Live capture: ${frame.width}×${frame.height} ${frame.format}, ${frame.data.size / 1024} KB", color = colors.textSecondary, fontSize = 11.sp)
-            }
-            if (shouldRenderRemoteDesktop(state)) {
-                RemoteDesktopView(frame = state.lastScreenFrame, monitorIndex = state.desktopMonitor, moveOnly = pointerMoveOnly, onInput = { viewModel.sendDesktopInput(it) })
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = { pointerMoveOnly = !pointerMoveOnly }, enabled = state.desktopInputAuthorized) {
-                        Text(if (pointerMoveOnly) "MOVE ONLY: ON" else "CLICK/DRAG MODE")
-                    }
-                    Text(
-                        if (pointerMoveOnly) "Drag or tap moves the cursor without clicking." else "Tap click · double-tap double-click · hold right-click · drag selects/moves.",
-                        color = colors.textSecondary, fontSize = 11.sp,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { viewModel.sendDesktopInput(InputEvent(InputEvent.MOUSE_WHEEL, wheel = -3)) }, enabled = state.desktopInputAuthorized) { Text("SCROLL UP") }
-                    OutlinedButton(onClick = { viewModel.sendDesktopInput(InputEvent(InputEvent.MOUSE_WHEEL, wheel = 3)) }, enabled = state.desktopInputAuthorized) { Text("SCROLL DOWN") }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(onClick = { sendDesktopKeys(viewModel, listOf(17, 67)) }, enabled = state.desktopInputAuthorized) { Text("CTRL+C") }
-                    OutlinedButton(onClick = { sendDesktopKeys(viewModel, listOf(17, 86)) }, enabled = state.desktopInputAuthorized) { Text("CTRL+V") }
-                    OutlinedButton(onClick = { sendDesktopKeys(viewModel, listOf(18, 9)) }, enabled = state.desktopInputAuthorized) { Text("ALT+TAB") }
-                    OutlinedButton(onClick = { sendDesktopKeys(viewModel, listOf(17, 18, 127)) }, enabled = state.desktopInputAuthorized) { Text("CTRL+ALT+DEL") }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("←" to 37, "↑" to 38, "↓" to 40, "→" to 39).forEach { (label, key) ->
-                        OutlinedButton(onClick = { sendDesktopKeys(viewModel, listOf(key)) }, enabled = state.desktopInputAuthorized) { Text(label) }
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(onClick = { sendDesktopKeys(viewModel, listOf(9)) }, enabled = state.desktopInputAuthorized) { Text("TAB") }
-                    OutlinedButton(onClick = { sendDesktopKeys(viewModel, listOf(10)) }, enabled = state.desktopInputAuthorized) { Text("ENTER") }
-                    OutlinedButton(onClick = { sendDesktopKeys(viewModel, listOf(27)) }, enabled = state.desktopInputAuthorized) { Text("ESC") }
-                    OutlinedButton(onClick = { sendDesktopKeys(viewModel, listOf(8)) }, enabled = state.desktopInputAuthorized) { Text("⌫") }
-                }
-                if (state.desktopInputAuthorized) {
-                    RemoteKeyboardField(onSend = { text -> viewModel.sendDesktopInput(InputEvent(InputEvent.TEXT, text = text)) })
-                } else {
-                    Text("Approve remote input above to use text, keyboard shortcuts, mouse and application launch.", color = colors.textSecondary, fontSize = 11.sp)
-                }
-            }
-            ClipboardSyncRow(
-                desktopClipboard = state.desktopClipboard,
-                syncEnabled = state.clipboardSyncEnabled,
-                onPull = { viewModel.requestDesktopClipboard() },
-                onPush = { viewModel.sendToDesktopClipboard(it) },
-                onToggleSync = { viewModel.setClipboardSyncEnabled(it) },
-            )
-            state.desktopApplications.take(10).forEach { app ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(app.name, color = colors.textPrimary, fontSize = 12.sp)
-                    TextButton(onClick = { viewModel.launchDesktopApplication(app.id) }, enabled = state.desktopInputAuthorized) { Text("START") }
-                }
-            }
-        }
-        if (showInputConsent) {
-            AlertDialog(
-                onDismissRequest = { showInputConsent = false },
-                title = { Text(if (state.desktopInputAuthorized) "Disable remote input?" else "Allow remote desktop input?") },
-                text = { Text("Paired desktops can reconnect without a new code. Screen viewing is separate from control: mouse, keyboard, text and app-launch actions remain blocked until you approve them for this connection. The desktop owner must also have enabled input in the agent; its --no-input setting always refuses control.") },
-                confirmButton = {
-                    TextButton(onClick = {
-                        viewModel.setDesktopInputAuthorized(!state.desktopInputAuthorized)
-                        showInputConsent = false
-                    }) { Text(if (state.desktopInputAuthorized) "DISABLE" else "ALLOW THIS SESSION") }
-                },
-                dismissButton = { TextButton(onClick = { showInputConsent = false }) { Text("CANCEL") } },
-            )
-        }
-        if (fullscreen && state.desktopStreaming) {
-            Dialog(onDismissRequest = { fullscreen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-                Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("${state.desktopName ?: "Desktop"} · monitor ${state.desktopMonitor + 1}", color = colors.textPrimary)
-                        TextButton(onClick = { fullscreen = false }) { Text("EXIT FULLSCREEN") }
-                    }
-                    RemoteDesktopView(
-                        frame = state.lastScreenFrame,
-                        modifier = Modifier.weight(1f),
-                        monitorIndex = state.desktopMonitor,
-                        moveOnly = pointerMoveOnly,
-                        onInput = { viewModel.sendDesktopInput(it) },
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { viewModel.sendDesktopInput(InputEvent(InputEvent.MOUSE_WHEEL, wheel = -3)) }, enabled = state.desktopInputAuthorized) { Text("SCROLL UP") }
-                        OutlinedButton(onClick = { viewModel.sendDesktopInput(InputEvent(InputEvent.MOUSE_WHEEL, wheel = 3)) }, enabled = state.desktopInputAuthorized) { Text("SCROLL DOWN") }
-                        TextButton(onClick = { viewModel.stopDesktopStream(); fullscreen = false }) { Text("STOP STREAM") }
-                    }
-                }
-            }
-        }
-        if (state.pairedDesktops.isNotEmpty()) {
-            OutlinedButton(onClick = { viewModel.forgetDesktops() }) { Text("FORGET PAIRED COMPUTERS") }
-        }
     }
 
     PlatformCard(
@@ -702,13 +462,11 @@ private fun RemoteGatewayTab(
         subtitle = "Disables remote control immediately and closes open sessions",
         status = if (state.killSwitchActive) "Engaged" to PlatformStatus.ERROR else "Ready" to PlatformStatus.HEALTHY,
     ) {
-        OutlinedButton(
-            onClick = { viewModel.engageKillSwitch() },
-            enabled = !state.killSwitchActive,
-        ) { Text("ENGAGE KILL SWITCH") }
+        OutlinedButton(onClick = { viewModel.engageKillSwitch() }, enabled = !state.killSwitchActive) {
+            Text("ENGAGE KILL SWITCH")
+        }
     }
 }
-
 /** The live surface is present as soon as a connection exists, even before its first frame. */
 internal fun shouldRenderRemoteDesktop(state: RemoteControlViewModel.UiState): Boolean =
     state.desktopConnected || state.desktopStreaming || state.lastScreenFrame != null

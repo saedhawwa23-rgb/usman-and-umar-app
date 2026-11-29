@@ -11,9 +11,8 @@ records what exists, what it still depends on, and what has not been verified.
 | Phone: `VpnService` + WireGuard Go backend | **IMPLEMENTED, not device-verified** | `app/.../core/remote/gateway/GatewayTunnelService.kt` |
 | Phone: encrypted peer/private-key storage | **IMPLEMENTED, unit-tested** | `app/.../core/remote/gateway/GatewayKeyStore.kt` |
 | Phone: full/split tunnel switch, kill switch | **IMPLEMENTED, unit-tested** | `RemoteControlViewModel.startGateway/stopGateway`, `engageKillSwitch` |
-| Desktop: publishes its WireGuard public key | **IMPLEMENTED, unit-tested** | `desktop-agent/.../GatewayIdentityFile.kt`, `HelloAck` |
-| Desktop: `wg-quick` config template | **IMPLEMENTED** (template only) | `remote-protocol/.../gateway/DesktopGatewayConfig.kt` |
-| Desktop: actually NATs the phone's traffic | **NOT DONE — owner's step** | needs `iptables`/`nftables` and admin rights |
+| Desktop peer agent/key exchange | **NOT INCLUDED** | The custom desktop companion has been removed; standard RDP does not provide a WireGuard gateway. |
+| Desktop: actually NATs the phone's traffic | **NOT AVAILABLE** | Requires a separate, explicitly configured WireGuard host and forwarding setup. |
 | Permission to use the school network this way | **STILL NOT OURS TO GRANT** | see below |
 
 ## What the app does, precisely
@@ -22,12 +21,13 @@ The phone half is complete: it establishes a TUN device, runs the WireGuard user
 it, routes `0.0.0.0/0` and `::/0` (full tunnel) or a narrower `AllowedIPs` list (split tunnel),
 pins DNS to the desktop's tunnel address, and tears the tunnel down rather than leaving it half-up.
 
-The desktop half is deliberately partial. The agent generates the key pair, advertises the public
-key to the phone, and writes a `wg-quick` config the owner can load into the desktop's own
-WireGuard client. It does **not** run `iptables`, enable IP forwarding, or reconfigure the machine's
-network — that needs administrator rights the app does not have and should not take on its own.
+The desktop gateway half is not integrated. Windows RDP is used only for interactive desktop
+access; it does not generate or exchange WireGuard keys, create a `wg-quick` profile, or route the
+phone's traffic. The phone-side VPN components remain in the codebase but cannot establish a
+desktop gateway by themselves.
 
-So the remaining desktop work is a one-time manual step:
+If a separate WireGuard host is configured, its administrator would still need to enable forwarding
+and NAT. For example, on a Linux host:
 
 ```bash
 sudo sysctl -w net.ipv4.ip_forward=1

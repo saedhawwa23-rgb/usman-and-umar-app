@@ -1,5 +1,6 @@
 // Top-level build file where you can add configuration options common to all sub-projects/modules.
 buildscript {
+    ext.kotlin_version = '2.4.0'
     repositories {
         google()
         mavenCentral()
@@ -26,6 +27,13 @@ buildscript {
     }
 }
 
+// Compatibility values consumed by the vendored aRDP Android library scripts.
+ext {
+    toolsVersion = '36.0.0'
+    compileApi = 36
+    targetApi = 36
+    minApi = 21
+}
 
 // rootProject.buildDir was removed in Gradle 9; layout.buildDirectory is the
 // supported replacement and is configuration-cache friendly.

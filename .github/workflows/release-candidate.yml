@@ -32,7 +32,7 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
-          packages: 'emulator platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.2.12479018 cmake;3.22.1'
+          packages: 'emulator platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 cmake;3.22.1'
 
       - name: Set up Gradle
         if: ${{ inputs.reuse_from_run_id == '' }}
@@ -114,7 +114,7 @@ jobs:
 
       - name: Run tests, lint, and signed R8 release build
         if: ${{ inputs.reuse_from_run_id == '' }}
-        run: ./gradlew testDebugUnitTest :remote-protocol:test :desktop-agent:test lint assembleRelease --no-configuration-cache --stacktrace
+        run: ./gradlew testDebugUnitTest :remote-protocol:test lint assembleRelease --no-configuration-cache --stacktrace
 
       - name: Upload unit-test reports for diagnosis
         if: always() && inputs.reuse_from_run_id == ''
@@ -125,7 +125,6 @@ jobs:
             app/build/test-results/testDebugUnitTest/**/*.xml
             app/build/reports/tests/testDebugUnitTest/**
             remote-protocol/build/test-results/**/*.xml
-            desktop-agent/build/test-results/**/*.xml
           if-no-files-found: warn
           retention-days: 14
 

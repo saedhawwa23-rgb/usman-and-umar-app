@@ -145,11 +145,7 @@ object AppModule {
     fun provideRemoteControlService(keyStore: DeviceKeyStore): RemoteControlService =
         RemoteControlService(keyStore = keyStore)
 
-    /**
-     * Pairing secrets for the desktop companion agent, kept in the same Keystore-backed record store
-     * as the other remote secrets. Separate alias and preferences file from the LAN control keys, so
-     * the two features cannot overwrite each other's records.
-     */
+    /** Legacy encrypted peer records, kept separate from LAN control keys and RDP credentials. */
     @Provides
     @Singleton
     fun providePairedDesktopStore(@ApplicationContext context: Context): PairedDesktopStore =
