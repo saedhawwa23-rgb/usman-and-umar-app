@@ -3,6 +3,11 @@ package com.opendroid.ai.ui.viewmodel
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.opendroid.ai.core.connector.McpConnector
+import com.opendroid.ai.core.connector.McpToolDiscovery
+import com.opendroid.ai.core.mcp.McpConnectionPrefill
+import com.opendroid.ai.core.mcp.McpHealthStatus
+import com.opendroid.ai.core.mcp.McpServerHealth
 import com.opendroid.ai.core.oauth.McpOAuthCoordinator
 import com.opendroid.ai.core.plugin.AgentKind
 import com.opendroid.ai.core.plugin.AgentPreflight
@@ -13,12 +18,19 @@ import com.opendroid.ai.core.plugin.PluginPlatformService
 import com.opendroid.ai.core.plugin.PluginRecord
 import com.opendroid.ai.core.plugin.PreflightResult
 import com.opendroid.ai.core.plugin.SecretMask
+import com.opendroid.ai.core.service.McpConfigStore
+import com.opendroid.ai.core.service.McpEndpointConfig
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlin.system.measureTimeMillis
 
 /**
  * Backs the Plugin platform screen. It holds presentation state and forwards every action to
@@ -33,6 +45,8 @@ import kotlinx.coroutines.launch
 class PluginViewModel @Inject constructor(
     private val platform: PluginPlatformService,
     private val oauth: McpOAuthCoordinator,
+    private val mcpConfigStore: McpConfigStore,
+    private val mcpDiscovery: McpToolDiscovery,
 ) : ViewModel() {
 
     data class UiState(
@@ -45,6 +59,9 @@ class PluginViewModel @Inject constructor(
         val message: String? = null,
         val messageIsError: Boolean = false,
         val busy: Boolean = false,
+        val pingBusy: Boolean = false,
+        val mcpHealth: List<McpServerHealth> = emptyList(),
+        val mcpPrefill: McpConnectionPrefill? = null,
     ) {
         val selectedProvider: AgentProvider get() = AgentProviders.byId(selectedProviderId) ?: AgentProviders.all.first()
         val connectedCount: Int get() = plugins.count { it.isCallable }
@@ -154,6 +171,23 @@ class PluginViewModel @Inject constructor(
         }
     }
 
+    fun selectMcpServer(prefill: McpConnectionPrefill) {
+        mutableState.value = mutableState.value.copy(mcpPrefill = prefill)
+    }
+
+    /** Ping every saved MCP endpoint concurrently using the authenticated tools/list path. */
+    fun pingAllMcpServers() {
+        if (mutableState.value.pingBusy) return
+        mutableState.value = mutableState.value.copy(pingBusy = true)
+        viewModelScope.launch {
+            val configs = mcpConfigStore.list().filter { it.enabled }.distinctBy { it.url }
+            val health = coroutineScope {
+                configs.map { config -> async(Dispatchers.IO) { ping(config) } }.awaitAll()
+            }
+            mutableState.value = mutableState.value.copy(mcpHealth = health, pingBusy = false)
+        }
+    }
+
     fun connectMcpServer(pluginId: String, displayName: String, endpoint: String, authType: String, apiKey: String?) {
         mutableState.value = mutableState.value.copy(busy = true)
         viewModelScope.launch {
@@ -174,6 +208,16 @@ class PluginViewModel @Inject constructor(
                 bearer = bearer,
                 requestedCapabilities = setOf(PluginCapability.NETWORK_FETCH),
             )
+            if (outcome.ok) {
+                mcpConfigStore.upsert(
+                    McpEndpointConfig(
+                        name = displayName,
+                        url = endpoint,
+                        enabled = true,
+                        headers = bearer?.let { mapOf("Authorization" to "Bearer $it") } ?: emptyMap(),
+                    )
+                )
+            }
             applyOutcome(outcome)
         }
     }
@@ -196,5 +240,36 @@ class PluginViewModel @Inject constructor(
 
     private fun setMessage(text: String, isError: Boolean) {
         mutableState.value = mutableState.value.copy(message = text, messageIsError = isError)
+    }
+
+    private suspend fun ping(config: McpEndpointConfig): McpServerHealth {
+        val bearer = config.headers["Authorization"]
+            ?.removePrefix("Bearer ")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        var result: McpToolDiscovery.Result? = null
+        val latency = measureTimeMillis {
+            result = mcpDiscovery.discover(config.name, config.url, bearer)
+        }
+        return when (val discoveryResult = result) {
+            is McpToolDiscovery.Result.Success -> McpServerHealth(
+                name = config.name,
+                endpoint = config.url,
+                status = McpHealthStatus.CONNECTED,
+                latencyMs = latency,
+            )
+            is McpToolDiscovery.Result.Failure -> McpServerHealth(
+                name = config.name,
+                endpoint = config.url,
+                status = if (discoveryResult.reason == McpConnector.AUTH_FAILURE_MESSAGE) {
+                    McpHealthStatus.AUTH_ERROR
+                } else {
+                    McpHealthStatus.OFFLINE
+                },
+                latencyMs = latency,
+                message = discoveryResult.reason,
+            )
+            null -> McpServerHealth(config.name, config.url, McpHealthStatus.OFFLINE, latency, "No response")
+        }
     }
 }

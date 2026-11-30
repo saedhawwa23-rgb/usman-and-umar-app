@@ -1,11 +1,15 @@
 package com.opendroid.ai.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -18,6 +22,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,12 +35,14 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,6 +51,7 @@ import com.opendroid.ai.core.plugin.AgentKind
 import com.opendroid.ai.core.plugin.PluginCapability
 import com.opendroid.ai.core.plugin.PluginInterop
 import com.opendroid.ai.core.plugin.PluginRecord
+import com.opendroid.ai.core.mcp.McpHealthStatus
 import com.opendroid.ai.ui.components.BrandButton
 import com.opendroid.ai.ui.components.BrandHeader
 import com.opendroid.ai.ui.components.BrandOutlineButton
@@ -71,6 +79,7 @@ fun PluginPlatformScreen(viewModel: PluginViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsState()
     var tab by remember { mutableIntStateOf(0) }
     val colors = AppTheme.colors
+    LaunchedEffect(Unit) { viewModel.pingAllMcpServers() }
 
     Column(Modifier.fillMaxSize()) {
         BrandHeader(
@@ -93,6 +102,7 @@ fun PluginPlatformScreen(viewModel: PluginViewModel = hiltViewModel()) {
 
             SegmentedTabs(
                 tabs = listOf(
+                    PlatformTab("Marketplace"),
                     PlatformTab("Discover"),
                     PlatformTab("Manage", state.connectedCount),
                     PlatformTab("Automate"),
@@ -103,9 +113,15 @@ fun PluginPlatformScreen(viewModel: PluginViewModel = hiltViewModel()) {
             )
 
             when (tab) {
-                0 -> DiscoverTab(state, viewModel)
-                1 -> ManageTab(state, viewModel)
-                2 -> AutomateTab(state)
+                0 -> McpMarketplaceScreen(
+                    onConnect = { prefill ->
+                        viewModel.selectMcpServer(prefill)
+                        tab = 1
+                    },
+                )
+                1 -> DiscoverTab(state, viewModel)
+                2 -> ManageTab(state, viewModel)
+                3 -> AutomateTab(state)
                 else -> DeveloperTab(state, viewModel)
             }
 
@@ -153,12 +169,21 @@ private fun DiscoverTab(state: PluginViewModel.UiState, viewModel: PluginViewMod
         subtitle = "Enter the JSON-RPC endpoint; tools are discovered, never assumed",
         icon = Icons.Filled.Hub,
     ) {
-        var name by remember { mutableStateOf("") }
-        var endpoint by remember { mutableStateOf("") }
-        var authType by remember { mutableStateOf("None") }
+        var name by remember { mutableStateOf(state.mcpPrefill?.displayName.orEmpty()) }
+        var endpoint by remember { mutableStateOf(state.mcpPrefill?.endpoint.orEmpty()) }
+        var authType by remember { mutableStateOf(state.mcpPrefill?.authType ?: "None") }
         var token by remember { mutableStateOf("") }
         var tokenVisible by remember { mutableStateOf(false) }
         var authMenuExpanded by remember { mutableStateOf(false) }
+        LaunchedEffect(state.mcpPrefill) {
+            state.mcpPrefill?.let { prefill ->
+                name = prefill.displayName
+                endpoint = prefill.endpoint
+                authType = prefill.authType
+                token = ""
+                tokenVisible = false
+            }
+        }
         OutlinedTextField(
             value = name, onValueChange = { name = it },
             label = { Text("Display name") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
@@ -276,6 +301,7 @@ private fun CatalogGroup(
 @Composable
 private fun ManageTab(state: PluginViewModel.UiState, viewModel: PluginViewModel) {
     val colors = AppTheme.colors
+    McpHealthDashboard(state, viewModel)
     val connected = state.plugins.filter { it.installState != com.opendroid.ai.core.plugin.PluginInstallState.DISCOVERED }
     if (connected.isEmpty()) {
         PlatformCard(title = "Connected plugins") {
@@ -315,6 +341,57 @@ private fun ManageTab(state: PluginViewModel.UiState, viewModel: PluginViewModel
                 "Revoking clears the grant immediately: the plugin's tools stop resolving on the next call.",
                 color = colors.textSecondary, fontSize = 11.sp,
             )
+        }
+    }
+}
+
+@Composable
+private fun McpHealthDashboard(state: PluginViewModel.UiState, viewModel: PluginViewModel) {
+    val colors = AppTheme.colors
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("MCP server health", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Text("Live tools/list response and latency", color = colors.textSecondary, fontSize = 11.sp)
+                }
+                BrandOutlineButton(
+                    text = if (state.pingBusy) "PINGING…" else "PING ALL",
+                    onClick = { viewModel.pingAllMcpServers() },
+                    enabled = !state.pingBusy,
+                )
+            }
+            if (state.mcpHealth.isEmpty()) {
+                Text("No saved MCP servers yet. Connect one from Discover.", color = colors.textSecondary, fontSize = 12.sp)
+            } else {
+                state.mcpHealth.forEach { health ->
+                    val dotColor = when (health.status) {
+                        McpHealthStatus.CONNECTED -> colors.emerald
+                        McpHealthStatus.AUTH_ERROR, McpHealthStatus.OFFLINE -> colors.accentRed
+                    }
+                    val statusText = when (health.status) {
+                        McpHealthStatus.CONNECTED -> "Connected"
+                        McpHealthStatus.AUTH_ERROR -> "Auth error"
+                        McpHealthStatus.OFFLINE -> "Offline"
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(Modifier.size(10.dp).clip(CircleShape).background(dotColor))
+                        Column(Modifier.weight(1f)) {
+                            Text(health.name, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(statusText, color = dotColor, fontSize = 11.sp)
+                        }
+                        Text(health.latencyMs?.let { "${it}ms" } ?: "—", color = colors.textSecondary, fontSize = 12.sp)
+                    }
+                }
+            }
         }
     }
 }
