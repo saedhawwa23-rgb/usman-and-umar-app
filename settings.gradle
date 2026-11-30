@@ -6,12 +6,24 @@ pluginManagement {
     }
 }
 dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
     repositories {
         google()
         mavenCentral()
         maven { url = 'https://jitpack.io' }
+        maven { url = 'https://artifactory.appodeal.com/appodeal-public' }
     }
 }
 rootProject.name = "USMAN AND UMAR Workspace"
 include ':app'
+// Shared remote-control wire types used by the Android app.
+include ':remote-protocol'
+// Vendored iiordanov aRDP/bVNC client stack and its FreeRDP 2.11.7 Java core.
+include ':common', ':pubkeyGenerator', ':remoteClientLib', ':bVNC'
+include ':freerdpcore'
+project(':common').projectDir = file('third_party/remote-desktop-clients/common')
+project(':pubkeyGenerator').projectDir = file('third_party/remote-desktop-clients/pubkeyGenerator')
+project(':remoteClientLib').projectDir = file('third_party/remote-desktop-clients/remoteClientLib')
+project(':bVNC').projectDir = file('third_party/remote-desktop-clients/bVNC')
+project(':freerdpcore').projectDir =
+    file('third_party/remote-desktop-clients/remoteClientLib/jni/libs/deps/FreeRDP/client/Android/Studio/freeRDPCore')

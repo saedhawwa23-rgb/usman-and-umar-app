@@ -10,7 +10,8 @@ class McpConnector(
     override val displayName: String,
     private val endpoint: String,
     private val definitions: List<ConnectorTool>,
-    private val transport: HttpConnectorTransport = HttpConnectorTransport()
+    private val bearer: String? = null,
+    private val transport: HttpConnectorTransport = HttpConnectorTransport(),
 ) : UniversalConnector {
     override val kind: ConnectorKind = ConnectorKind.MCP
     override fun tools(): List<ConnectorTool> = definitions
@@ -22,9 +23,17 @@ class McpConnector(
                 .put("id", invocation.invocationId)
                 .put("method", "tools/call")
                 .put("params", JSONObject().put("name", invocation.tool.name).put("arguments", JSONObject(invocation.argumentsJson)))
-            val response = transport.post(endpoint, request.toString(), secret)
-            if (response.code in 200..299) ConnectorResult(true, response.body) else ConnectorResult(false, error = "MCP HTTP ${response.code}: ${response.body}")
+            val response = transport.post(endpoint, request.toString(), bearer ?: secret)
+            when {
+                response.code in 200..299 -> ConnectorResult(true, response.body)
+                response.code == 401 || response.code == 403 -> ConnectorResult(false, error = AUTH_FAILURE_MESSAGE)
+                else -> ConnectorResult(false, error = "MCP HTTP ${response.code}: ${response.body}")
+            }
         }
+
+    companion object {
+        const val AUTH_FAILURE_MESSAGE = "Authentication failed. Please check your API Key or log in again."
+    }
 }
 
 /** CLI connector intentionally has no shell interpolation or arbitrary command strings. */
@@ -46,10 +55,8 @@ class CliConnector(
     override suspend fun execute(invocation: ConnectorInvocation, credentials: ConnectorCredentialResolver): ConnectorResult =
         withContext(Dispatchers.IO) {
             if (invocation.tool.name !in allowedTools) return@withContext ConnectorResult(false, error = "CLI tool is not allowlisted")
-            // Arguments are supplied as JSON on stdin. The process cannot interpret a shell command.
             val process = ProcessBuilder(listOf(executable) + allowedTools.getValue(invocation.tool.name))
-                .redirectErrorStream(true)
-                .start()
+                .redirectErrorStream(true).start()
             process.outputStream.bufferedWriter().use { it.write(invocation.argumentsJson) }
             val output = process.inputStream.bufferedReader().use { it.readText().take(32_000) }
             val exit = process.waitFor()
@@ -57,16 +64,21 @@ class CliConnector(
         }
 }
 
-data class HttpTransportResponse(val code: Int, val body: String)
+data class HttpTransportResponse(
+    val code: Int,
+    val body: String,
+    val contentType: String? = null,
+)
 
-class HttpConnectorTransport {
-    suspend fun post(url: String, body: String, bearer: String?): HttpTransportResponse = withContext(Dispatchers.IO) {
+open class HttpConnectorTransport {
+    open suspend fun post(url: String, body: String, bearer: String?): HttpTransportResponse = withContext(Dispatchers.IO) {
         val connection = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 20_000
             readTimeout = 60_000
             doInput = true
             doOutput = true
+            setRequestProperty("Accept", MCP_ACCEPT_HEADER)
             setRequestProperty("Content-Type", "application/json")
             if (!bearer.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $bearer")
         }
@@ -74,7 +86,9 @@ class HttpConnectorTransport {
             connection.outputStream.use { it.write(body.toByteArray()) }
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            HttpTransportResponse(code, stream?.bufferedReader()?.use { it.readText() }.orEmpty().take(32_000))
+            HttpTransportResponse(code, stream?.bufferedReader()?.use { it.readText() }.orEmpty().take(32_000), connection.contentType)
         } finally { connection.disconnect() }
     }
+
+    companion object { const val MCP_ACCEPT_HEADER = "application/json, text/event-stream" }
 }
