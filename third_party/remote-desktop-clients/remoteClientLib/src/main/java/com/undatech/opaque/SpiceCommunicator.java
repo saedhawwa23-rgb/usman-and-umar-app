@@ -34,14 +34,11 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Message;
 import android.util.Log;
-import android.widget.Toast;
 
 import com.undatech.opaque.input.RemoteKeyboard;
 import com.undatech.opaque.input.RemotePointer;
 import com.undatech.opaque.util.GeneralUtils;
 import com.undatech.opaque.util.UsbDeviceManager;
-
-import org.freedesktop.gstreamer.GStreamer;
 
 import java.util.ArrayList;
 import java.util.Objects;
@@ -144,13 +141,6 @@ public class SpiceCommunicator extends RfbConnectable {
         this.usbEnabled = usb;
         this.debugLogging = debugLogging;
         myself = this;
-
-        try {
-            GStreamer.init(context);
-        } catch (Exception e) {
-            Log.e(TAG, Log.getStackTraceString(e));
-            Toast.makeText(context, e.getMessage(), Toast.LENGTH_LONG).show();
-        }
 
         usbDeviceManager = new UsbDeviceManager(context, usbEnabled);
         registerReceiversForUsbDevices(context);

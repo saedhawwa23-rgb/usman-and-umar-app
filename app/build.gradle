@@ -240,11 +240,17 @@ dependencies {
     // bump this build has not taken; 1.18.0 stays until compileSdk moves to 37.
     implementation 'androidx.core:core-ktx:1.18.0'
     implementation 'androidx.documentfile:documentfile:1.0.1'
-    implementation 'com.tom-roush:pdfbox-android:2.0.27.0'
-    // Keep PDFBox's Bouncy Castle APIs aligned and current; the inherited 1.72
-    // artifact triggers the dependency TrustAllX509TrustManager lint check.
-    implementation 'org.bouncycastle:bcprov-jdk15to18:1.86'
-    implementation 'org.bouncycastle:bcpkix-jdk15to18:1.86'
+	    // PDFBox's inherited jdk15to18 artifacts conflict with the jdk18on
+	    // artifacts used by the vendored bVNC client. Exclude that transitive
+	    // family and use one consistent Bouncy Castle line for the app.
+    implementation('com.tom-roush:pdfbox-android:2.0.27.0') {
+        exclude group: 'org.bouncycastle', module: 'bcprov-jdk15to18'
+        exclude group: 'org.bouncycastle', module: 'bcpkix-jdk15to18'
+        exclude group: 'org.bouncycastle', module: 'bcutil-jdk15to18'
+	    }
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.80.2'
+    implementation 'org.bouncycastle:bcpkix-jdk18on:1.80.2'
+    implementation 'org.bouncycastle:bcutil-jdk18on:1.80.2'
     // PDFBox's JPX filter calls this optional decoder. Package it at runtime so
     // release/R8 builds retain JPEG-2000 PDF image support on supported ABIs.
     runtimeOnly 'com.gemalto.jp2:jp2-android:1.0.3'
