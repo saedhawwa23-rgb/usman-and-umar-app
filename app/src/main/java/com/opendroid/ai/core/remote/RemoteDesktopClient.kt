@@ -199,7 +199,11 @@ class RemoteDesktopClient(
                 return@withContext fail(onState, "The desktop speaks protocol ${ack.protocolVersion}; this app speaks ${RemoteProtocol.VERSION}")
             }
 
-            if (pairingCode != null) {
+            if (tlsMode == RemoteTlsMode.Tailscale) {
+                // Tailscale authenticates the devices and encrypts this transport. The desktop
+                // agent is therefore allowed to accept the session without its redundant
+                // application-level pairing code or certificate fingerprint.
+            } else if (pairingCode != null) {
                 val accepted = pair(inStream, outStream, pairingCode, clientNonce, ack, host, port, observedFingerprint, onState)
                 if (!accepted) return@withContext Result.failure(IllegalStateException(state.toString()))
             } else {

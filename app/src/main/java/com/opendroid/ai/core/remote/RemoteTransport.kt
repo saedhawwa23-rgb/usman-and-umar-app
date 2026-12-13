@@ -17,8 +17,11 @@ import javax.net.ssl.X509TrustManager
  * connections use [TrustOnFirstUse] and become [Pinned] after the owner accepts the certificate.
  */
 sealed interface RemoteTlsMode {
-    /** Plain TCP, retained only for legacy compatibility and never selected by the new UI. */
+    /** Plain TCP, retained only for legacy compatibility. */
     data object Plain : RemoteTlsMode
+
+    /** Plain TCP inside the Tailscale encrypted/authenticated mesh. */
+    data object Tailscale : RemoteTlsMode
 
     /** TLS that captures the presented leaf certificate for an explicit owner trust decision. */
     data object TrustOnFirstUse : RemoteTlsMode
@@ -52,7 +55,7 @@ object RemoteTransport {
         openForSession(host, port, mode).socket
 
     fun openForSession(host: String, port: Int, mode: RemoteTlsMode): OpenedRemoteSocket = when (mode) {
-        is RemoteTlsMode.Plain -> OpenedRemoteSocket(
+        is RemoteTlsMode.Plain, RemoteTlsMode.Tailscale -> OpenedRemoteSocket(
             Socket().apply { connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS) },
         )
         is RemoteTlsMode.Pinned -> OpenedRemoteSocket(openTls(host, port, PinningTrustManager(mode.fingerprintSha256)))
