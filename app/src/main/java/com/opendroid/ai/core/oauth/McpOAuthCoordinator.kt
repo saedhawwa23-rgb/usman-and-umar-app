@@ -3,6 +3,7 @@ package com.opendroid.ai.core.oauth
 import android.content.Context
 import android.content.Intent
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.net.toUri
 import com.google.gson.JsonParser
 import com.opendroid.ai.core.service.McpConfigStore
 import kotlinx.coroutines.Dispatchers
@@ -33,7 +34,7 @@ class McpOAuthCoordinator @Inject constructor(
             synchronized(pending) { pending[transaction.state] = PendingAttempt(provider, transaction, endpoint) }
             val intent = CustomTabsIntent.Builder().build()
             withContext(Dispatchers.Main) {
-                intent.launchUrl(context, android.net.Uri.parse(authorizationClient.authorizationUrl(provider, transaction)))
+                intent.launchUrl(context, authorizationClient.authorizationUrl(provider, transaction).toUri())
             }
         }
     }

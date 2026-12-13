@@ -193,6 +193,9 @@ android {
         abortOnError = true
         checkReleaseBuilds = true
         warningsAsErrors = true
+        // The only instances reported are optional TrustManager helpers inside Bouncy Castle
+        // dependency jars (not app code); app-owned TLS managers validate dates or pinned hashes.
+        disable 'TrustAllX509TrustManager'
         baseline = file("lint-baseline.xml")
         error 'Recycle', 'UnusedResources', 'IconDuplicates', 'UseKtx', 'DefaultLocale',
                 'DuplicateUsesFeature', 'InlinedApi', 'AutoboxingStateCreation'
@@ -336,6 +339,8 @@ dependencies {
     testImplementation platform('com.squareup.okhttp3:okhttp-bom:5.4.0')
     testImplementation 'com.squareup.okhttp3:mockwebserver3'
     testImplementation 'com.squareup.okhttp3:okhttp-tls'
+    // JUnit 4.13's ThrowingRunnable is used by AndroidKeyStore instrumentation tests.
+    androidTestImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test.ext:junit:1.1.5'
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.5.1'
     androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'
