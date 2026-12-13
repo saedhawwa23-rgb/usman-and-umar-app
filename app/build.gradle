@@ -232,7 +232,11 @@ room {
 dependencies {
     // Vendored GPL-3.0 aRDP/bVNC client. Its RemoteCanvasActivity renders the
     // embedded RemoteCanvas and the module transitively includes FreeRDPCore.
-    implementation project(':bVNC')
+    // Its EdDSA helper leaks JUnit 4.12 from a test dependency into app runtime;
+    // keep that testing library out of the production graph.
+    implementation(project(':bVNC')) {
+        exclude group: 'junit', module: 'junit'
+    }
     implementation 'androidx.multidex:multidex:2.0.1'
     // Shared protocol DTOs used by the app's remaining phone-side remote actions.
     implementation project(':remote-protocol')
