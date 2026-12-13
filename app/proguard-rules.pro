@@ -85,6 +85,10 @@
 -dontwarn com.google.errorprone.annotations.Immutable
 -dontwarn com.google.errorprone.annotations.RestrictedApi
 
+# SnakeYAML references java.beans APIs that are not provided by Android.
+-keep class java.beans.** { *; }
+-dontwarn java.beans.**
+
 # ── Accompanist ──
 -dontwarn com.google.accompanist.**
 -keep class com.google.accompanist.** { *; }
