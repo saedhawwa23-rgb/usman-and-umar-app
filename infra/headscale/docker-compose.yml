@@ -1,0 +1,23 @@
+services:
+  headscale:
+    image: docker.io/headscale/headscale:0.29.9
+    container_name: headscale
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /var/run/headscale
+    ports:
+      # Bind locally. Terminate TLS at an operator-managed front end.
+      # The upstream Headscale project does not support/encourage proxy/container deployments;
+      # this Compose setup is an operator example, not an upstream-supported production design.
+      - "127.0.0.1:8080:8080/tcp"
+    volumes:
+      - ./config.yaml:/etc/headscale/config.yaml:ro
+      - ./acl.hujson:/etc/headscale/acl.hujson:ro
+      - ./data:/var/lib/headscale
+    command: serve
+    healthcheck:
+      test: ["CMD", "headscale", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

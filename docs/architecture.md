@@ -1,6 +1,6 @@
 # USMAN AND UMAR — Cloud-First Android Architecture
 
-This document describes the current `3.6.0` application. The app uses configured cloud LLM providers for reasoning; it does not bundle a local LLM or model artifact.
+This document describes the cloud-first application architecture and key security boundaries. Build/version values in older snapshots are not authoritative; see `app/build.gradle` and [`REMOTE_ACCESS_BASELINE_AUDIT.md`](REMOTE_ACCESS_BASELINE_AUDIT.md) for current values. The app uses configured cloud LLM providers for reasoning; it does not bundle a local LLM or model artifact.
 
 ## 1. Architecture at a glance
 
@@ -80,10 +80,9 @@ The current app has no bundled GGUF model, llama.cpp Gradle module, local infere
 
 ## 7. Build and verification
 
-- Minimum Android version: API 28 (Android 9).
-- Target SDK: API 34.
-- Version: `3.6.0`, versionCode 24.
-- JVM suite: `./gradlew :app:testDebugUnitTest`.
-- Unsigned validation release: `./gradlew clean :app:assembleRelease -PallowUnsignedRelease=true`.
+- Minimum Android version: API 28 (Android 9); current target SDK and version are defined in `app/build.gradle`.
+- Java/Kotlin target: 21. Current ABI filters include `armeabi-v7a` and `arm64-v8a`.
+- JVM suite: `./gradlew :app:testDebugUnitTest` (run only after the vendored FreeRDP dependencies and Android build toolchain are available).
+- Unsigned validation release: `./gradlew clean :app:assembleRelease -PallowUnsignedRelease=true`; this artifact is not a production release.
 
-JVM tests and APK inspection cannot validate manufacturer-specific behavior, Android permissions on a real device, or the Termux external-command handshake. All such device-level checks are explicitly **UNVERIFIED — REQUIRES DEVICE** until executed on the intended phone.
+JVM tests and APK inspection cannot validate manufacturer-specific behavior, Android permissions on a real device, or the Termux external-command handshake. All such device-level checks are explicitly **UNVERIFIED — REQUIRES DEVICE** until executed on the intended phone. See [`ARCHITECTURE.md`](ARCHITECTURE.md) for current architecture links and [`REMOTE_ACCESS_BASELINE_AUDIT.md`](REMOTE_ACCESS_BASELINE_AUDIT.md) for the recorded baseline build blockers.

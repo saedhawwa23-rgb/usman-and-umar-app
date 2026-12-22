@@ -1,0 +1,25 @@
+services:
+  hbbr:
+    image: ${RUSTDESK_SERVER_IMAGE:-rustdesk/rustdesk-server:1.1.16}
+    command: ["hbbr"]
+    restart: unless-stopped
+    volumes:
+      - ./data:/root
+    ports:
+      - "21117:21117/tcp"
+      - "21119:21119/tcp"
+
+  hbbs:
+    image: ${RUSTDESK_SERVER_IMAGE:-rustdesk/rustdesk-server:1.1.16}
+    command: ["hbbs", "-r", "${RUSTDESK_RELAY_HOST:?Set RUSTDESK_RELAY_HOST in .env}:21117"]
+    restart: unless-stopped
+    depends_on:
+      - hbbr
+    volumes:
+      - ./data:/root
+    ports:
+      - "21115:21115/tcp"
+      - "21116:21116/tcp"
+      - "21116:21116/udp"
+      # Optional RustDesk WebSocket ports; expose only if the web client is used.
+      - "21118:21118/tcp"
