@@ -26,11 +26,11 @@ No RustDesk, QuickDesk, or Headscale implementation or deployment assets were pr
 
 - Android application module: `:app`; namespace `com.opendroid.ai`; application ID `com.usmanandumar.app`.
 - `app/build.gradle`: `minSdk 28`, `targetSdk 36`, Java source/target 21, Kotlin JVM target 21, `compileSdk 36`, and ABI filters `armeabi-v7a` and `arm64-v8a`.
-- **NDK requirement:** the original baseline had split NDK pins. The implementation now aligns `app/build.gradle` and Android workflows to NDK `27.0.12077973` and CMake `3.22.1`, as required. This changed configuration has not yet been built; validate FreeRDP/WireGuard native packaging in CI before accepting the pin.
+- **NDK requirement:** the original baseline had split NDK pins. The implementation aligns `app/build.gradle` and Android workflows to NDK `27.0.12077973` and CMake `3.22.1`. The final-commit GitHub Android CI built debug and unsigned release APKs with these settings; the debug APK contains native libraries for both `armeabi-v7a` and `arm64-v8a`. Physical-device loading remains untested.
 - The package ID and API-28 minimum agree with the supplied requirements. ABI support currently includes the required 32-bit ARM and 64-bit ARM.
 - CI includes Android tests/lint/build and artifact workflows. The QA/debug workflow explicitly checks package/version/signing metadata; it is not a production release. The release build refuses to proceed without configured release signing.
 - Root Gradle settings include `:app`, `:remote-protocol`, vendored `:common`, `:pubkeyGenerator`, `:remoteClientLib`, `:bVNC`, and `:freerdpcore`; the last path points into dependencies that were not present in the checkout.
-- No `.gitmodules` entries or submodule status entries were reported. The vendored desktop-client README describes `download-prebuilt-dependencies.sh` as one build preparation path. Native compilation/loading has not been validated in this baseline.
+- No `.gitmodules` entries or submodule status entries were reported. The vendored desktop-client README describes `download-prebuilt-dependencies.sh` as one build preparation path. CI completed native packaging for the existing client stack; runtime loading on a physical device has not been verified.
 - Existing NDK/CMake settings do not demonstrate that RustDesk or Tailscale native artifacts are available. No fake native bindings or binaries should be added to bridge the gap.
 
 ## Existing implementation inventory and reuse points
@@ -67,9 +67,12 @@ No RustDesk, QuickDesk, or Headscale implementation or deployment assets were pr
 | Requested branch and initial cleanliness | VERIFIED | `feature/hybrid-task-orchestrator`, clean at `589dd3fcf62f084ceffb34518bec4b311d2b01e0` |
 | Package ID and min API | VERIFIED | Gradle sets `com.usmanandumar.app`, `minSdk 28` |
 | Java 21 / ABI filters | VERIFIED | Java/Kotlin target 21; `armeabi-v7a`, `arm64-v8a` |
-| Required NDK 27 / CMake 3.22.1 configuration | PARTIAL | All app/workflow pins aligned in this change; native build not yet validated |
-| Baseline `testDebugUnitTest` | BLOCKED | Initial clean checkout lacked `:freerdpcore`; after the documented restore, Gradle stopped before tests because `javac` and Android SDK are absent |
-| Native ABI output/loading | NOT TESTED | Build blocked before native compilation; no proof from static configuration |
+| Required NDK 27 / CMake 3.22.1 and CI builds | VERIFIED | Final-commit PR CI built debug and unsigned release APKs; debug artifact includes native `.so` files for both target ABIs |
+| Local baseline `testDebugUnitTest` | BLOCKED | After dependency restore, local Gradle stopped before tests because `javac` and Android SDK are absent |
+| Final-commit PR CI unit tests, debug build, lint, unsigned release build | VERIFIED | [Android CI run 51057781164](https://github.com/saedhawwa23-rgb/usman-and-umar-app/actions/runs/51057781164) completed successfully |
+| API 28 emulator/instrumented device path | NOT TESTED | Uploaded API 28 report says `No compatible devices connected`; a green job wrapper is not proof of an emulator/device test |
+| Native ABI packaging | VERIFIED | Downloaded debug APK lists `lib/armeabi-v7a/` and `lib/arm64-v8a/`; actual physical-device library loading remains untested |
+| Debug APK artifact and integrity | VERIFIED | `usman-and-umar-debug-apk` from run 51057781164; SHA-256 `0a739cce9712e68176a4a054dfd2abb091513e7cd453f25358cafff1486a214a` |
 | Physical Samsung Galaxy M10 | NOT TESTED | No physical device/evidence available in this environment |
 | Remote desktop live provider and network connectivity | NOT TESTED | No server/client pairing or live integration verification performed |
 | Headscale/Tailscale gateway registration/routing | NOT TESTED | Template files exist but are not deployed; no live server available |
@@ -77,7 +80,7 @@ No RustDesk, QuickDesk, or Headscale implementation or deployment assets were pr
 ## Build limitations, security risks, and compatibility risks
 
 1. **Dependency restoration:** the repository's documented script restored the ignored FreeRDP dependency directory; its archive checksum is not pinned by the script. Restore from the documented upstream release and inspect outputs; do not commit the large generated dependency tree or native libraries without provenance and licensing review.
-2. **Toolchain change:** NDK 27.0.12077973/CMake 3.22.1 are now pinned consistently, but this configuration change was not locally compiled. CI must verify the vendored FreeRDP and WireGuard native build and ABI output.
+2. **Toolchain change:** NDK 27.0.12077973/CMake 3.22.1 are pinned consistently and final-commit CI successfully packaged the existing native libraries for both ABIs. Physical-device loading/runtime behavior is still unverified.
 3. **Remote capability overclaim:** detecting a peer, configuring a server address, or compiling a library is not proof of screen streaming, control, pairing, relay behavior, VPN routing, or ACL enforcement. Represent unimplemented operations as unavailable.
 4. **VPN lifecycle conflict:** Android permits one active `VpnService` per profile. The existing custom `GatewayTunnelService` and external VPN apps can conflict. Do not start/stop another provider implicitly; report ownership and conflict accurately.
 5. **Credential exposure:** remote access involves reusable session passwords, device keys, gateway private keys, and pre-authentication credentials. Continue using Keystore-backed storage and strict redaction; never serialize secrets in audit events.
@@ -102,12 +105,12 @@ No RustDesk, QuickDesk, or Headscale implementation or deployment assets were pr
 - Real provider-backed device inventory/Device Wall actions for new providers.
 - Approval-gated MCP/automation tools for the requested action set and evidence of secret-safe audit logging.
 - Working Kill Switch coverage for remote desktop sessions and gateway teardown, including reconnect cancellation and credential cleanup.
-- Baseline green tests/build/native ABI verification and physical Galaxy M10 test evidence.
+- Physical Galaxy M10 test evidence; API 28 emulator coverage is not established by the CI report, although unit tests/debug build/lint/unsigned release build passed in the PR CI run.
 
 ## Implementation plan and gates
 
 1. FreeRDP dependencies have been restored using the repository script; run a passing baseline in a JDK-with-compiler/Android-SDK environment or document the remaining toolchain blocker.
-2. NDK/CMake pins have been aligned to NDK 27.0.12077973 / CMake 3.22.1 while preserving API 28, Java 21 and both ABIs; validate native desktop-client builds and packaging in CI.
+2. NDK/CMake pins are aligned to NDK 27.0.12077973 / CMake 3.22.1 while preserving API 28, Java 21 and both ABIs; CI packaging passed, with runtime loading still requiring device validation.
 3. Inspect existing remote/gateway UI, provider abstractions, approval/audit dispatch, and persistence in depth; add architecture only by extension.
 4. Verify current official RustDesk Android/client/server sources, build targets, integration surface and license obligations. Add only server deployment assets or a provider adapter supported by verifiable upstream behavior; do not call configuration-only support an operational client.
 5. Verify QuickDesk repository authenticity, maintenance, license, Android implementation, API/ABI support, signaling, security, and reproducible build before treating it as a provider; otherwise document the blocker.
@@ -152,3 +155,12 @@ No RustDesk, QuickDesk, or Headscale implementation or deployment assets were pr
 - **QuickDesk:** PARTIAL upstream feasibility only; actual project build, signed artifact, device/API/ABI validation and integration path are not tested. Do not enable an operational provider until these are evidenced.
 - **Headscale gateway:** A maintained embedded VPN implementation is not established. Use the official external Tailscale Android app as the fallback path, with clear VPN ownership/conflict reporting, manual alternate-server setup, and no claim that an app link completes auth/registration. Even this integration has not yet been implemented or live-tested in the app.
 - **Infrastructure:** RustDesk server assets and Headscale config/ACL templates can be added with documentation, but successful deployment/connectivity remains NOT TESTED. Pin images/versions intentionally, preserve private state/keys and never commit generated secrets.
+
+### Final-commit CI follow-up
+
+**Commit tested:** `82549b93384f613f6420aadbc279f23d2e05ddba` on `feature/hybrid-task-orchestrator`.
+
+- The pull-request [Android CI run 51057781164](https://github.com/saedhawwa23-rgb/usman-and-umar-app/actions/runs/51057781164) completed successfully. Unit tests/debug build, Android lint, unsigned R8/ProGuard release build, and the API 36 instrumented-test job all reported success.
+- The uploaded API 28 instrumented-test report records `No compatible devices connected`; do not count that as an API 28 emulator or Galaxy M10 verification.
+- The separate push CI run 51057760831 failed during Maven Central resolution after HTTP 429 responses. The manual debug-QA dispatch 51057771789 failed resolving KSP from Maven Central before build/test and did not upload its own artifact.
+- The successful PR run did upload debug artifact `usman-and-umar-debug-apk`. The retrieved APK passed ZIP integrity validation, contains `armeabi-v7a` and `arm64-v8a` native-library directories, is 260,800,456 bytes, and has SHA-256 `0a739cce9712e68176a4a054dfd2abb091513e7cd453f25358cafff1486a214a`. This verifies packaging, not installation or runtime on a physical device.

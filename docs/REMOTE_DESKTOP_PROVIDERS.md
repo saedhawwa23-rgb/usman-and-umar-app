@@ -35,7 +35,7 @@ The future MCP surface (`remote_desktop.list_devices`, `.get_status`, `.capture_
 - RustDesk Android AAR/library integration: BLOCKED / not established by reviewed sources.
 - RustDesk server Compose deployment and client connection: NOT TESTED.
 - Existing desktop agent live connectivity: NOT TESTED.
-- Automated project tests/lint/APK: BLOCKED by the missing Java compiler and Android SDK in this sandbox; see [`REMOTE_ACCESS_BASELINE_AUDIT.md`](REMOTE_ACCESS_BASELINE_AUDIT.md).
+- Local tests/lint/APK: BLOCKED by the missing Java compiler and Android SDK in this sandbox. Final-commit PR CI passed unit tests, debug build, lint, and unsigned release build; the API 28 test report says no compatible device was connected. See [`REMOTE_ACCESS_BASELINE_AUDIT.md`](REMOTE_ACCESS_BASELINE_AUDIT.md) for exact runs and artifact checksum.
 
 ## Upstream sources
 
