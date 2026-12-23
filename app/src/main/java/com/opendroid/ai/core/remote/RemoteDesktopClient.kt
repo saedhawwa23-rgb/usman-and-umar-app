@@ -136,6 +136,15 @@ class RemoteDesktopClient(
     @Volatile
     var onDownloadComplete: (path: String, bytes: ByteArray) -> Unit = { _, _ -> }
 
+    /**
+     * Provider-layer frame observer (Phase 1 hybrid orchestrator). The existing UI screen-frame
+     * callback in [connect] remains the primary delivery path; this hook lets the provider
+     * abstraction observe the same frames for one-shot screenshot capture without changing the
+     * streaming behaviour. Defaults to a no-op and is restored after each capture.
+     */
+    @Volatile
+    var onScreenFrameForProvider: (ScreenFrameCodec.ScreenFrame) -> Unit = {}
+
     /** Called after each chunk so the UI can show progress on a large transfer. */
     @Volatile
     var onDownloadProgress: (path: String, bytesReceived: Long) -> Unit = { _, _ -> }
@@ -290,7 +299,11 @@ class RemoteDesktopClient(
         while (running.get()) {
             val frame = FrameCodec.read(inStream) ?: break
             when (frame.type) {
-                RemoteProtocol.FRAME_SCREEN -> onScreenFrame(ScreenFrameCodec.decode(frame))
+                RemoteProtocol.FRAME_SCREEN -> {
+                    val screenFrame = ScreenFrameCodec.decode(frame)
+                    onScreenFrameForProvider(screenFrame)
+                    onScreenFrame(screenFrame)
+                }
                 RemoteProtocol.FRAME_CONTROL -> {
                     val message = RemoteCodec.decode(frame)
                     if (message is HeartbeatAck) {
