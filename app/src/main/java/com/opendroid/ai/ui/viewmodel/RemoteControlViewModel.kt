@@ -16,6 +16,18 @@ import com.opendroid.ai.core.remote.RemoteSession
 import com.opendroid.ai.core.remote.RemoteTlsMode
 import com.opendroid.ai.core.remote.gateway.ExitIpVerifier
 import com.opendroid.ai.core.remote.RemoteTransportController
+import com.opendroid.ai.core.remote.provider.DeviceWallAction
+import com.opendroid.ai.core.remote.provider.DeviceWallCoordinator
+import com.opendroid.ai.core.remote.provider.DeviceWallEntry
+import com.opendroid.ai.core.remote.provider.EphemeralCredentialVault
+import com.opendroid.ai.core.remote.provider.GatewayCoordinator
+import com.opendroid.ai.core.remote.provider.GatewayUiState
+import com.opendroid.ai.core.remote.provider.HeadscaleGatewayConfig
+import com.opendroid.ai.core.remote.provider.HybridKillSwitchCoordinator
+import com.opendroid.ai.core.remote.provider.ProviderConfigStore
+import com.opendroid.ai.core.remote.provider.ProviderResult
+import com.opendroid.ai.core.remote.provider.RemoteProviderId
+import com.opendroid.ai.core.remote.provider.RustDeskConfig
 import com.opendroid.ai.remote.protocol.AppEntry
 import com.opendroid.ai.remote.protocol.AppLaunchResult
 import com.opendroid.ai.remote.protocol.AppList
@@ -54,6 +66,11 @@ class RemoteControlViewModel @Inject constructor(
     private val gatewayKeys: com.opendroid.ai.core.remote.gateway.GatewayKeyStore,
     private val exitIpVerifier: com.opendroid.ai.core.remote.gateway.ExitIpVerifier,
     private val tailscaleDetector: com.opendroid.ai.core.remote.TailscaleDetector,
+    private val deviceWall: DeviceWallCoordinator,
+    private val gatewayCoordinator: GatewayCoordinator,
+    private val hybridKillSwitch: HybridKillSwitchCoordinator,
+    private val providerConfigStore: ProviderConfigStore,
+    private val ephemeralVault: EphemeralCredentialVault,
     @dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context,
 ) : ViewModel() {
 
@@ -128,6 +145,13 @@ class RemoteControlViewModel @Inject constructor(
         /** What the phone can see about Tailscale; observed only, never controlled. */
         val tailscale: com.opendroid.ai.core.remote.TailscaleDetector.State =
             com.opendroid.ai.core.remote.TailscaleDetector.State(),
+        // Hybrid task orchestrator (Phases 1-3): Device Wall + Headscale gateway + provider config
+        val deviceWallEntries: List<DeviceWallEntry> = emptyList(),
+        val gatewayUi: GatewayUiState? = null,
+        val rustDeskConfig: RustDeskConfig = RustDeskConfig(),
+        val headscaleConfig: HeadscaleGatewayConfig = HeadscaleGatewayConfig(),
+        /** Validation problems for the provider/gateway forms, shown inline. */
+        val providerFormProblems: List<String> = emptyList(),
     )
 
     private val mutableState = MutableStateFlow(
@@ -564,6 +588,10 @@ class RemoteControlViewModel @Inject constructor(
 
     fun engageKillSwitch() {
         val result = coordinator.engageKillSwitch()
+        // Hybrid orchestrator: also halt reconnect backoff for every provider target, clear
+        // ephemeral in-memory credentials, block pending input, and write the audit event.
+        // Persisted pairings/configs are kept — the switch stops activity, it does not forget.
+        hybridKillSwitch.engage()
         desktopReconnectJob?.cancel()
         desktopReconnectJob = null
         userRequestedDesktopDisconnect = true
@@ -601,10 +629,128 @@ class RemoteControlViewModel @Inject constructor(
             message = (result as? RemoteControlCoordinator.StepResult.Success)?.message,
             messageIsError = false,
         )
+        refreshDeviceWall()
+        refreshGateway()
     }
 
     fun secondsRemaining(): Long =
         mutableState.value.pairingExpiresAtMs.takeIf { it > 0 }?.let(coordinator::secondsRemaining) ?: 0L
+
+    // ---- Hybrid task orchestrator: Device Wall, gateway, provider config ----
+
+    /** Refresh the Device Wall from provider-reported state. Never fabricates a connection. */
+    fun refreshDeviceWall() {
+        viewModelScope.launch {
+            val entries = deviceWall.devices()
+            mutableState.value = mutableState.value.copy(
+                deviceWallEntries = entries,
+                rustDeskConfig = providerConfigStore.loadRustDesk(),
+                headscaleConfig = providerConfigStore.loadHeadscale(),
+            )
+        }
+    }
+
+    /** Perform a Device Wall action against the device's own provider. */
+    fun deviceWallAction(entry: DeviceWallEntry, action: DeviceWallAction) {
+        viewModelScope.launch {
+            if (mutableState.value.killSwitchActive && action != DeviceWallAction.END_SESSION) {
+                setMessage("Remote access is disabled by the kill switch.", isError = true)
+                return@launch
+            }
+            when (action) {
+                DeviceWallAction.OPEN_SESSION, DeviceWallAction.RECONNECT -> {
+                    val desktop = desktopStore.load().firstOrNull { it.deviceId == entry.device.deviceId }
+                    if (desktop != null) connectToDesktop(desktop.host, desktop.port)
+                    else setMessage("That device has no connectable desktop endpoint.", isError = true)
+                }
+                DeviceWallAction.END_SESSION -> {
+                    deviceWall.endSession(entry)
+                    disconnectDesktop()
+                }
+                DeviceWallAction.EDIT -> setMessage(
+                    "Edit provider settings in the Gateway tab (RustDesk / Headscale sections).",
+                    isError = false,
+                )
+                DeviceWallAction.TEST -> {
+                    when (val result = deviceWall.testDevice(entry)) {
+                        is ProviderResult.Success ->
+                            setMessage("Test OK: ${result.value.state} — ${result.value.detail ?: "no detail"}", isError = false)
+                        is ProviderResult.NotImplemented ->
+                            setMessage(result.reason, isError = true)
+                        is ProviderResult.Blocked ->
+                            setMessage("${result.reason} ${result.evidence ?: ""}".trim(), isError = true)
+                        is ProviderResult.Failure ->
+                            setMessage(result.reason, isError = true)
+                    }
+                }
+                DeviceWallAction.REVOKE -> {
+                    deviceWall.revoke(entry)
+                    mutableState.value = mutableState.value.copy(pairedDesktops = desktopStore.load())
+                    setMessage("Device revoked.", isError = false)
+                    refreshDeviceWall()
+                }
+            }
+        }
+    }
+
+    /** Refresh the Headscale gateway state (config + observed VPN slot). */
+    fun refreshGateway() {
+        mutableState.value = mutableState.value.copy(
+            gatewayUi = gatewayCoordinator.state(),
+            headscaleConfig = providerConfigStore.loadHeadscale(),
+            rustDeskConfig = providerConfigStore.loadRustDesk(),
+        )
+    }
+
+    /** Save the Headscale gateway form. Invalid configs are rejected with inline problems. */
+    fun saveHeadscaleConfig(config: HeadscaleGatewayConfig) {
+        val problems = gatewayCoordinator.saveConfig(config)
+        mutableState.value = mutableState.value.copy(
+            providerFormProblems = problems,
+            headscaleConfig = providerConfigStore.loadHeadscale(),
+            gatewayUi = gatewayCoordinator.state(),
+        )
+        if (problems.isEmpty()) setMessage("Headscale gateway settings saved.", isError = false)
+        else setMessage(problems.first(), isError = true)
+    }
+
+    /** Clear local gateway state only. Never touches the Tailscale app or any other VPN. */
+    fun disconnectGatewayLocalState() {
+        val message = gatewayCoordinator.disconnectLocalState()
+        mutableState.value = mutableState.value.copy(gatewayUi = gatewayCoordinator.state())
+        setMessage(message, isError = false)
+    }
+
+    /** Show the owner the manual Tailscale-app steps. No automated connect is claimed. */
+    fun showGatewayConnectGuidance() {
+        setMessage(gatewayCoordinator.connectGuidance(), isError = false)
+    }
+
+    /** Save the RustDesk server form (configuration only; live sessions remain BLOCKED). */
+    fun saveRustDeskConfig(config: RustDeskConfig) {
+        val problems = RustDeskConfig.validate(config)
+        if (problems.isNotEmpty()) {
+            mutableState.value = mutableState.value.copy(providerFormProblems = problems)
+            setMessage(problems.first(), isError = true)
+            return
+        }
+        providerConfigStore.saveRustDesk(config)
+        // Keep the session password available ephemerally for a future live client without
+        // re-reading storage per action; the vault is cleared by the Kill Switch.
+        if (config.sessionPassword.isNotBlank()) {
+            ephemeralVault.put(EphemeralCredentialVault.KEY_RUSTDESK_SESSION_PASSWORD, config.sessionPassword)
+        }
+        mutableState.value = mutableState.value.copy(
+            providerFormProblems = emptyList(),
+            rustDeskConfig = providerConfigStore.loadRustDesk(),
+        )
+        setMessage(
+            "RustDesk settings saved. Live RustDesk sessions are BLOCKED in this build " +
+                "(upstream Android client not integrated).",
+            isError = false,
+        )
+        refreshDeviceWall()
+    }
 
     // ---- Desktop companion agent ----
 

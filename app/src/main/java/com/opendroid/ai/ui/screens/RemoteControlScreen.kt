@@ -42,6 +42,10 @@ import androidx.core.net.toUri
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.opendroid.ai.core.remote.PairedDesktop
 import com.opendroid.ai.core.remote.RemoteSessionState
+import com.opendroid.ai.core.remote.provider.DeviceWallAction
+import com.opendroid.ai.core.remote.provider.HeadscaleGatewayConfig
+import com.opendroid.ai.core.remote.provider.ProviderSessionState
+import com.opendroid.ai.core.remote.provider.RustDeskConfig
 import com.opendroid.ai.remote.protocol.FileEntry
 import com.opendroid.ai.remote.protocol.InputEvent
 import com.opendroid.ai.ui.components.BrandOutlineButton
@@ -278,6 +282,7 @@ private fun RemoteDevicesTab(
     onTransferCode: (String) -> Unit,
 ) {
     val colors = AppTheme.colors
+    DeviceWallCard(state, viewModel)
     PlatformCard(title = "Paired phones", subtitle = "Keys this phone can sign for") {
         if (state.pairedDevices.isEmpty()) {
             EmptyState(Icons.Filled.PhoneAndroid, "No devices paired", "Pair a device or import a transfer code.")
@@ -306,6 +311,97 @@ private fun RemoteDevicesTab(
             onClick = { viewModel.importTransferCode(transferCode); onTransferCode("") },
             enabled = transferCode.isNotBlank(),
         ) { Text("IMPORT TRANSFER CODE") }
+    }
+}
+
+@Composable
+private fun DeviceWallCard(
+    state: RemoteControlViewModel.UiState,
+    viewModel: RemoteControlViewModel,
+) {
+    val colors = AppTheme.colors
+    LaunchedEffect(Unit) { viewModel.refreshDeviceWall() }
+    PlatformCard(
+        title = "Device Wall",
+        subtitle = "Every provider's devices, with only the actions each provider really supports",
+        status = if (state.deviceWallEntries.any { it.device.state == ProviderSessionState.CONNECTED })
+            "Connected" to PlatformStatus.HEALTHY else "Idle" to PlatformStatus.IDLE,
+    ) {
+        if (state.deviceWallEntries.isEmpty()) {
+            EmptyState(
+                Icons.Filled.Computer,
+                "No provider devices yet",
+                "Pair a desktop agent in the Gateway tab, or save RustDesk server settings below. " +
+                    "QuickDesk is evaluation-only and lists no devices.",
+            )
+        } else {
+            state.deviceWallEntries.forEach { entry ->
+                val device = entry.device
+                val status = when (device.state) {
+                    ProviderSessionState.CONNECTED -> PlatformStatus.HEALTHY
+                    ProviderSessionState.BLOCKED -> PlatformStatus.WARNING
+                    ProviderSessionState.FAILED -> PlatformStatus.ERROR
+                    ProviderSessionState.CONNECTING, ProviderSessionState.RECONNECTING -> PlatformStatus.ACTIVE
+                    else -> PlatformStatus.IDLE
+                }
+                Column(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(device.displayName, color = colors.textPrimary, fontSize = 13.sp)
+                            Text(
+                                "${device.providerId.displayName} · ${device.state.name}" +
+                                    (device.lastSeenMs?.let { " · seen $it" } ?: ""),
+                                color = colors.textSecondary, fontSize = 11.sp,
+                            )
+                            device.detail?.let { Text(it, color = colors.textSecondary, fontSize = 11.sp) }
+                        }
+                        StatusPill(device.state.name, status)
+                    }
+                    entry.unavailableReason?.let { reason ->
+                        Text(reason, color = colors.textSecondary, fontSize = 11.sp)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (DeviceWallAction.OPEN_SESSION in entry.actions) {
+                            TextButton(
+                                onClick = { viewModel.deviceWallAction(entry, DeviceWallAction.OPEN_SESSION) },
+                                enabled = !state.killSwitchActive,
+                            ) { Text("OPEN") }
+                        }
+                        if (DeviceWallAction.END_SESSION in entry.actions) {
+                            TextButton(onClick = { viewModel.deviceWallAction(entry, DeviceWallAction.END_SESSION) }) {
+                                Text("END")
+                            }
+                        }
+                        if (DeviceWallAction.RECONNECT in entry.actions) {
+                            TextButton(
+                                onClick = { viewModel.deviceWallAction(entry, DeviceWallAction.RECONNECT) },
+                                enabled = !state.killSwitchActive,
+                            ) { Text("RECONNECT") }
+                        }
+                        if (DeviceWallAction.EDIT in entry.actions) {
+                            TextButton(onClick = { viewModel.deviceWallAction(entry, DeviceWallAction.EDIT) }) {
+                                Text("EDIT")
+                            }
+                        }
+                        if (DeviceWallAction.TEST in entry.actions) {
+                            TextButton(onClick = { viewModel.deviceWallAction(entry, DeviceWallAction.TEST) }) {
+                                Text("TEST")
+                            }
+                        }
+                        if (DeviceWallAction.REVOKE in entry.actions) {
+                            TextButton(onClick = { viewModel.deviceWallAction(entry, DeviceWallAction.REVOKE) }) {
+                                Text("REVOKE")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        TextButton(onClick = { viewModel.refreshDeviceWall() }) { Text("REFRESH") }
     }
 }
 
@@ -893,6 +989,191 @@ private fun GatewayCard(
                 Text(key, color = colors.textPrimary, fontSize = 11.sp)
             }
         }
+    }
+    HeadscaleGatewayCard(state, viewModel)
+    RustDeskConfigCard(state, viewModel)
+}
+
+@Composable
+private fun HeadscaleGatewayCard(
+    state: RemoteControlViewModel.UiState,
+    viewModel: RemoteControlViewModel,
+) {
+    val colors = AppTheme.colors
+    val gateway = state.gatewayUi
+    val saved = state.headscaleConfig
+    var serverUrl by remember(saved.serverUrl) { mutableStateOf(saved.serverUrl) }
+    var deviceName by remember(saved.deviceName) { mutableStateOf(saved.deviceName) }
+    var exitNode by remember(saved.exitNode) { mutableStateOf(saved.exitNode) }
+    var routes by remember(saved.routes) { mutableStateOf(saved.routes.joinToString(", ")) }
+    var dnsNotes by remember(saved.dnsNotes) { mutableStateOf(saved.dnsNotes) }
+    LaunchedEffect(Unit) { viewModel.refreshGateway() }
+
+    PlatformCard(
+        title = "Headscale gateway (via Tailscale app)",
+        subtitle = "The Tailscale app owns the VPN; this screen only records your server and shows conflicts",
+        status = when {
+            gateway?.vpnConflict == true -> "VPN busy" to PlatformStatus.WARNING
+            gateway?.isConfigured == true -> "Configured" to PlatformStatus.HEALTHY
+            else -> "Not set" to PlatformStatus.IDLE
+        },
+    ) {
+        Text(
+            "Android allows one VPN app at a time. While the Tailscale app is connected to " +
+                "your Headscale server, this app's own gateway above cannot start — that is " +
+                "expected, and this app will never stop another VPN for you.",
+            color = colors.textSecondary, fontSize = 12.sp,
+        )
+        gateway?.conflictExplanation?.let { explanation ->
+            Text(explanation, color = colors.accentRed, fontSize = 12.sp)
+        }
+        gateway?.lastError?.let { error ->
+            Text(error, color = colors.accentRed, fontSize = 12.sp)
+        }
+        OutlinedTextField(
+            value = serverUrl, onValueChange = { serverUrl = it },
+            label = { Text("Headscale server URL") },
+            placeholder = { Text("https://headscale.example.com") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = deviceName, onValueChange = { deviceName = it },
+            label = { Text("Device name on Headscale") },
+            placeholder = { Text("galaxy-m10") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = exitNode, onValueChange = { exitNode = it },
+            label = { Text("Preferred exit node (optional)") },
+            placeholder = { Text("home-exit or its 100.x address") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = routes, onValueChange = { routes = it },
+            label = { Text("Routes (CIDR, comma separated)") },
+            placeholder = { Text("192.168.10.0/24") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = dnsNotes, onValueChange = { dnsNotes = it },
+            label = { Text("DNS notes") },
+            placeholder = { Text("MagicDNS is served by the Tailscale app") },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        state.providerFormProblems.forEach { problem ->
+            Text(problem, color = colors.accentRed, fontSize = 11.sp)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    viewModel.saveHeadscaleConfig(
+                        HeadscaleGatewayConfig(
+                            serverUrl = serverUrl.trim(),
+                            deviceName = deviceName.trim(),
+                            exitNode = exitNode.trim(),
+                            routes = routes.split(",").map { it.trim() }.filter { it.isNotEmpty() },
+                            dnsNotes = dnsNotes,
+                        )
+                    )
+                },
+                enabled = !state.killSwitchActive,
+            ) { Text("SAVE") }
+            OutlinedButton(onClick = { viewModel.refreshGateway() }) { Text("REFRESH") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { viewModel.showGatewayConnectGuidance() }) { Text("HOW TO CONNECT") }
+            OutlinedButton(onClick = { viewModel.disconnectGatewayLocalState() }) { Text("CLEAR LOCAL STATE") }
+        }
+        Text(
+            "Clearing local state never stops the Tailscale app. Sign-in and registration " +
+            "happen inside the Tailscale app only.",
+            color = colors.textSecondary, fontSize = 11.sp,
+        )
+    }
+}
+
+@Composable
+private fun RustDeskConfigCard(
+    state: RemoteControlViewModel.UiState,
+    viewModel: RemoteControlViewModel,
+) {
+    val colors = AppTheme.colors
+    val saved = state.rustDeskConfig
+    var idServer by remember(saved.idServer) { mutableStateOf(saved.idServer) }
+    var relayServer by remember(saved.relayServer) { mutableStateOf(saved.relayServer) }
+    var relayPort by remember(saved.relayPort) { mutableStateOf(saved.relayPort.toString()) }
+    var publicKey by remember(saved.publicKey) { mutableStateOf(saved.publicKey) }
+    var deviceId by remember(saved.deviceId) { mutableStateOf(saved.deviceId) }
+    var sessionPassword by remember { mutableStateOf("") }
+
+    PlatformCard(
+        title = "RustDesk (self-hosted)",
+        subtitle = "Server settings are saved encrypted. Live RustDesk sessions are BLOCKED in this build.",
+        status = if (saved.isConfigured) "Configured" to PlatformStatus.INFO else "Public servers" to PlatformStatus.IDLE,
+    ) {
+        Text(
+            "This build does not bundle the upstream RustDesk Android client, so a live " +
+                "RustDesk session cannot start yet. Saving your own ID/relay servers here is " +
+                "real and ready for that client; nothing is simulated.",
+            color = colors.textSecondary, fontSize = 12.sp,
+        )
+        OutlinedTextField(
+            value = idServer, onValueChange = { idServer = it },
+            label = { Text("ID server (hbbs)") },
+            placeholder = { Text("hbbs.example.com — blank uses public servers") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = relayServer, onValueChange = { relayServer = it },
+            label = { Text("Relay server (hbbr)") },
+            placeholder = { Text("hbbr.example.com — blank uses the ID server") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = relayPort, onValueChange = { relayPort = it.filter(Char::isDigit).take(5) },
+            label = { Text("Relay port") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = publicKey, onValueChange = { publicKey = it },
+            label = { Text("Server public key") },
+            placeholder = { Text("Base64 key from your server pair") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = deviceId, onValueChange = { deviceId = it },
+            label = { Text("This device's RustDesk ID") },
+            placeholder = { Text("Once registered with your server") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = sessionPassword, onValueChange = { sessionPassword = it },
+            label = { Text("Session password (blank keeps saved)") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    viewModel.saveRustDeskConfig(
+                        RustDeskConfig(
+                            idServer = idServer.trim(),
+                            relayServer = relayServer.trim(),
+                            relayPort = relayPort.toIntOrNull() ?: RustDeskConfig.DEFAULT_RELAY_PORT,
+                            publicKey = publicKey.trim(),
+                            deviceId = deviceId.trim(),
+                            sessionPassword = sessionPassword.ifBlank { saved.sessionPassword },
+                        )
+                    )
+                    sessionPassword = ""
+                },
+                enabled = !state.killSwitchActive,
+            ) { Text("SAVE RUSTDESK SETTINGS") }
+        }
+        Text(
+            "The session password is stored only in encrypted storage and is never shown " +
+                "back or written to logs.",
+            color = colors.textSecondary, fontSize = 11.sp,
+        )
     }
 }
 

@@ -38,6 +38,19 @@ import com.opendroid.ai.core.remote.EncryptedReconnectStateStore
 import com.opendroid.ai.core.remote.ReconnectStateStore
 import com.opendroid.ai.core.remote.ReconnectionCoordinator
 import com.opendroid.ai.core.remote.RemoteReconnectSupervisor
+import com.opendroid.ai.core.remote.provider.AndroidVpnSlotObserver
+import com.opendroid.ai.core.remote.provider.DeviceWallCoordinator
+import com.opendroid.ai.core.remote.provider.EphemeralCredentialVault
+import com.opendroid.ai.core.remote.provider.ExistingDesktopAgentProvider
+import com.opendroid.ai.core.remote.provider.GatewayCoordinator
+import com.opendroid.ai.core.remote.provider.HeadscaleGatewayProvider
+import com.opendroid.ai.core.remote.provider.HybridAuditLog
+import com.opendroid.ai.core.remote.provider.HybridKillSwitchCoordinator
+import com.opendroid.ai.core.remote.provider.ProviderConfigStore
+import com.opendroid.ai.core.remote.provider.QuickDeskProvider
+import com.opendroid.ai.core.remote.provider.RemoteAccessProviderRegistry
+import com.opendroid.ai.core.remote.provider.RustDeskProvider
+import com.opendroid.ai.core.remote.provider.SecureProviderConfigStore
 import com.opendroid.ai.core.plugin.EncryptedPluginGrantStore
 import com.opendroid.ai.core.plugin.PersistentAuthorizationStore
 import com.opendroid.ai.core.plugin.PluginExecutionGate
@@ -383,6 +396,95 @@ object AppModule {
     fun provideAgentToolEnvironment(environment: AndroidAgentToolEnvironment): AgentToolEnvironment =
         environment
 
+    // ---- Hybrid task orchestrator (Phases 1-3) ----
+
+    /**
+     * Provider configuration (RustDesk servers, Headscale gateway intent) in its own
+     * preferences file and Keystore alias, so provider secrets cannot be confused with the
+     * pairing, authorization, or gateway records. Backed by the same Keystore AEAD store as
+     * every other secret in this app; no plaintext fallback.
+     */
+    @Provides
+    @Singleton
+    fun provideProviderConfigStore(@ApplicationContext context: Context): ProviderConfigStore =
+        SecureProviderConfigStore(
+            KeystoreSecretBytesStore(
+                KeystoreSecretRecords(
+                    storage = SharedPreferencesSecretRecordStorage(
+                        context.applicationContext.getSharedPreferences(PROVIDER_PREFERENCES, Context.MODE_PRIVATE)
+                    ),
+                    cipher = AndroidKeyStoreAeadCipher(PROVIDER_KEY_ALIAS),
+                )
+            )
+        )
+
+    @Provides
+    @Singleton
+    fun provideEphemeralCredentialVault(): EphemeralCredentialVault = EphemeralCredentialVault()
+
+    @Provides
+    @Singleton
+    fun provideHybridAuditLog(): HybridAuditLog = HybridAuditLog()
+
+    /**
+     * The four-provider registry. The desktop-agent provider wraps the live
+     * [RemoteDesktopClient]; its connected-device probe is wired by the ViewModel, which
+     * owns the session state, via [ExistingDesktopAgentProvider]'s lambdas being bound to
+     * the store here and the connected id defaulting to null until the ViewModel observes
+     * a connection (the wall then reports AVAILABLE, never a fabricated CONNECTED).
+     */
+    @Provides
+    @Singleton
+    fun provideRemoteAccessProviderRegistry(
+        configStore: ProviderConfigStore,
+        desktopStore: PairedDesktopStore,
+        desktopClient: RemoteDesktopClient,
+    ): RemoteAccessProviderRegistry = RemoteAccessProviderRegistry(
+        listOf(
+            ExistingDesktopAgentProvider(
+                client = desktopClient,
+                pairedDesktops = { desktopStore.load() },
+                connectedDeviceId = { null },
+            ),
+            RustDeskProvider(configStore),
+            QuickDeskProvider(),
+            HeadscaleGatewayProvider(configStore),
+        )
+    )
+
+    @Provides
+    @Singleton
+    fun provideDeviceWallCoordinator(
+        registry: RemoteAccessProviderRegistry,
+    ): DeviceWallCoordinator = DeviceWallCoordinator(
+        registry = registry,
+        killSwitchActive = { false },
+    )
+
+    @Provides
+    @Singleton
+    fun provideGatewayCoordinator(
+        configStore: ProviderConfigStore,
+        tailscaleDetector: com.opendroid.ai.core.remote.TailscaleDetector,
+    ): GatewayCoordinator = GatewayCoordinator(
+        configStore = configStore,
+        vpnSlotObserver = AndroidVpnSlotObserver(tailscaleDetector),
+    )
+
+    @Provides
+    @Singleton
+    fun provideHybridKillSwitchCoordinator(
+        sessions: RemoteSessionManager,
+        reconnection: ReconnectionCoordinator,
+        vault: EphemeralCredentialVault,
+        auditLog: HybridAuditLog,
+    ): HybridKillSwitchCoordinator = HybridKillSwitchCoordinator(
+        sessions = sessions,
+        reconnection = reconnection,
+        ephemeralCredentials = vault,
+        auditLog = auditLog,
+    )
+
     @Provides
     @Singleton
     fun provideOkHttpClient(): OkHttpClient {
@@ -412,4 +514,6 @@ object AppModule {
     private const val AUTH_KEY_ALIAS = "opendroid_authorization_key"
     private const val GATEWAY_PREFERENCES = "gateway_secure"
     private const val GATEWAY_KEY_ALIAS = "opendroid_gateway_key"
+    private const val PROVIDER_PREFERENCES = "remote_providers_secure"
+    private const val PROVIDER_KEY_ALIAS = "opendroid_remote_providers_key"
 }
