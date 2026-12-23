@@ -5,7 +5,7 @@ import com.opendroid.ai.core.security.SecretBytesStore
 /**
  * Persistence for provider configuration.
  *
- * Storage note (documented replacement): the brief allows EncryptedSharedPreferences or a
+ * Storage note (documented replacement): the brief allows an encrypted-preferences store or a
  * documented replacement. This app's secure-storage standard is the Keystore-backed
  * [SecretBytesStore] already used for pairing secrets and reconnect state, with no plaintext
  * fallback. Provider configs — which carry the RustDesk session password — use that same

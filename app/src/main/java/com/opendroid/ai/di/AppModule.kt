@@ -49,6 +49,7 @@ import com.opendroid.ai.core.remote.provider.HybridKillSwitchCoordinator
 import com.opendroid.ai.core.remote.provider.ProviderConfigStore
 import com.opendroid.ai.core.remote.provider.QuickDeskProvider
 import com.opendroid.ai.core.remote.provider.RemoteAccessProviderRegistry
+import com.opendroid.ai.core.remote.provider.RemoteDesktopMcpConnector
 import com.opendroid.ai.core.remote.provider.RustDeskProvider
 import com.opendroid.ai.core.remote.provider.SecureProviderConfigStore
 import com.opendroid.ai.core.plugin.EncryptedPluginGrantStore
@@ -243,10 +244,36 @@ object AppModule {
      * The one tool registry the agent loop uses. Providing it here means the Plugin platform and the
      * agent share a single registry: a plugin that is approved in the Plugin screen is visible to
      * the agent, and a revoked plugin's tools stop resolving immediately.
+     *
+     * The hybrid-orchestrator remote-desktop/gateway connector is registered here as a built-in.
+     * Its mutating tools carry SENSITIVE/HIGH risk, so the registry's Human Approval gate must
+     * ALLOW (and the Kill Switch must be enabled) before any of them can execute; the connector
+     * re-checks the approval marker itself as defense in depth.
      */
     @Provides
     @Singleton
-    fun provideUniversalToolRegistry(): UniversalToolRegistry = UniversalToolRegistry()
+    fun provideUniversalToolRegistry(
+        registry: RemoteAccessProviderRegistry,
+        gateway: GatewayCoordinator,
+        configStore: ProviderConfigStore,
+        auditLog: HybridAuditLog,
+        hybridKillSwitch: HybridKillSwitchCoordinator,
+    ): UniversalToolRegistry = UniversalToolRegistry().apply {
+        register(
+            RemoteDesktopMcpConnector(
+                registry = registry,
+                gateway = gateway,
+                configStore = configStore,
+                auditLog = auditLog,
+                inputBlocked = { hybridKillSwitch.inputBlocked },
+                onGatewayConnect = { com.opendroid.ai.core.remote.provider.ProviderResult.Success(Unit) },
+                onGatewayDisconnect = {
+                    gateway.disconnectLocalState()
+                    com.opendroid.ai.core.remote.provider.ProviderResult.Success(Unit)
+                },
+            )
+        )
+    }
 
     @Provides
     @Singleton
@@ -456,9 +483,13 @@ object AppModule {
     @Singleton
     fun provideDeviceWallCoordinator(
         registry: RemoteAccessProviderRegistry,
+        hybridKillSwitch: HybridKillSwitchCoordinator,
     ): DeviceWallCoordinator = DeviceWallCoordinator(
         registry = registry,
-        killSwitchActive = { false },
+        // Production must reflect the real hybrid Kill Switch state: while the switch is
+        // engaged (or automation was never enabled, fail-closed), wall open/reconnect
+        // actions are refused. Previously this was hardcoded { false }.
+        killSwitchActive = { hybridKillSwitch.inputBlocked },
     )
 
     @Provides

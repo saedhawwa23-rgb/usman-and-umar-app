@@ -633,6 +633,21 @@ class RemoteControlViewModel @Inject constructor(
         refreshGateway()
     }
 
+    /**
+     * Owner re-enable path for the hybrid Kill Switch. Called when the owner explicitly
+     * turns automation back on (Settings / Chat global toggle delegates here via the
+     * screen, or a future Remote-screen control). Unblocks hybrid input and writes the
+     * audit event; it does not by itself enable the process-wide automation gate —
+     * that remains the existing explicit [com.opendroid.ai.core.connector.KillSwitch]
+     * owner action. Sessions are not auto-resumed: reconnect targets stay undesired
+     * until the owner connects again.
+     */
+    fun disengageHybridKillSwitch() {
+        hybridKillSwitch.disengage()
+        mutableState.value = mutableState.value.copy(killSwitchActive = false)
+        refreshDeviceWall()
+    }
+
     fun secondsRemaining(): Long =
         mutableState.value.pairingExpiresAtMs.takeIf { it > 0 }?.let(coordinator::secondsRemaining) ?: 0L
 
