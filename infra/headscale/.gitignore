@@ -1,0 +1,8 @@
+config.yaml
+acl.hujson
+.env
+/data/
+*.key
+*.pem
+*.crt
+*.token

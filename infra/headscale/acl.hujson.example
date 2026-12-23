@@ -1,0 +1,18 @@
+{
+  // Replace with identities that actually exist in your Headscale user directory.
+  "groups": {
+    "group:admins": ["admin@example.net"]
+  },
+  "tagOwners": {
+    "tag:managed-server": ["group:admins"]
+  },
+  // Only these explicit flows are allowed; do not add broad wildcard grants
+  // unless the tailnet owner has reviewed and approved that access.
+  "grants": [
+    {
+      "src": ["group:admins"],
+      "dst": ["tag:managed-server"],
+      "ip": ["tcp:22", "tcp:3389"]
+    }
+  ]
+}
