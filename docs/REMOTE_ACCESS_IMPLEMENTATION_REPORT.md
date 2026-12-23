@@ -1,6 +1,6 @@
 # Remote access implementation report
 
-**Updated:** 2026-12-22
+**Updated:** 2026-12-23
 **Repository:** `https://github.com/saedhawwa23-rgb/usman-and-umar-app`
 **Active origin:** `https://github.com/saedhawwa23-rgb/usman-and-umar-app`
 **Branch:** `feature/hybrid-task-orchestrator`
@@ -8,9 +8,13 @@
 **Starting worktree:** clean
 **Package:** `com.usmanandumar.app`
 
-## Current result
+## Current implementation result
 
-The existing application remains intact. The branch contains baseline and architecture documentation plus operator templates for RustDesk Server OSS and Headscale. It does not contain an operational RustDesk/QuickDesk Android provider, an app-managed Headscale client, or new MCP/Automation remote-access tools.
+Phases 1–3 are implemented in commits `1c64117`, `663c550`, and `cdcc6ba` on `feature/hybrid-task-orchestrator`. Phase 4 CI hardening and Phase 5 documentation updates are in progress; their commit, CI URL and final APK evidence are intentionally not stated until the workflow has completed.
+
+- **IMPLEMENTED:** provider abstraction and four-provider registry; Keystore-backed RustDesk/Headscale config; validation/redaction; Device Wall and Gateway UI; VPN-slot conflict reporting; safe local-only gateway teardown; hybrid Kill Switch; approval-gated MCP connector registered in `UniversalToolRegistry`; redacted audit events; unit tests.
+- **PARTIAL/BLOCKED:** existing desktop-agent adapter wraps the current transport, but current production connection probe reports no connected ID until wired to real session state. RustDesk settings are implemented, but its live client session is **BLOCKED** with upstream-gap evidence. QuickDesk remains evaluation-only with no capabilities. Headscale actions are saved-intent/manual guidance; the official external Tailscale Android app owns the VPN.
+- **NOT TESTED:** physical Galaxy M10, live desktop session, live RustDesk, live Headscale/Tailscale registration/routing/DNS/ACL. No native .so/.aar/JNI was fabricated.
 
 The app configuration retains `minSdk 28`, Java 21, NDK `27.0.12077973`, CMake `3.22.1`, and ABI filters `armeabi-v7a` and `arm64-v8a`. Android CI built a debug APK and an unsigned R8 release APK with this toolchain. The retrieved debug APK contains native library directories for both target ABIs.
 
@@ -92,7 +96,7 @@ The app currently does not configure Headscale in Tailscale, complete enrollment
 
 Keep remote actions behind the existing approval, authorization, audit, and kill-switch paths. Do not register MCP or Automation operations for unsupported providers. Do not place passwords, private keys, auth keys, or session credentials in logs, audit records, ordinary database fields, URLs, or checked-in config. Do not stop a competing VPN without explicit user action. Review AGPL obligations before bundling or distributing modified RustDesk client code. Keep production signing separate from debug QA artifacts.
 
-## Exact next steps
+## Remaining validation / release steps
 
 1. Attach an authorized Galaxy M10 over USB with developer options and USB debugging enabled. Install ADB on the workstation and confirm the serial with `adb devices -l`. Verify model, Android release/API, ABI, and storage before installing the debug APK.
 2. Install the QA APK with `adb install -r app-debug.apk`. Launch it, capture `adb logcat` around startup, and exercise navigation, permissions, MCP setup, existing remote screens, automation/approval flows, settings, and existing device management. Record each test separately with screenshots/logs; do not include secrets.
@@ -100,7 +104,22 @@ Keep remote actions behind the existing approval, authorization, audit, and kill
 4. For remote desktop validation, provide a reachable authorized RustDesk server and a test host/device. First select a maintained Android client integration path and verify its license, API 28/ARM32 build, identity handoff, approval boundary, and lifecycle. Then test connection, stream, input, rejection, teardown, reconnect, and kill switch.
 5. For Headscale validation, provide a TLS-reachable test control server and authorized account. Enroll through the official Tailscale Android app, then verify VPN owner, registration, routes, DNS and exit-node behavior on-device. Keep external ownership explicit and require user confirmation for VPN conflicts.
 6. For signing, have a repository administrator verify required Actions signing-secret configuration through GitHub's authorized UI/API, then run the hybrid workflow only after confirming it targets the expected non-production artifact. This execution could not list repository secrets due GitHub API HTTP 403 and did not run the signing workflow.
-7. Re-run push Android CI after transient Maven Central 429 failures. Preserve checks; do not disable tests/lint or accept unsigned/debug-signed output as a production release.
+7. Phase 4 adds Gradle cache use, transient-failure retry/backoff, and ARM32/package/SHA inspection to the Android workflows. Wait for the feature-branch Android CI run and record its actual result and artifact checksum. Preserve tests/lint/release verification; do not accept unsigned/debug-signed output as production.
+
+### Implementation evidence and limitations (2026-12-23)
+
+| Subsystem | Status | Evidence / boundary |
+|---|---|---|
+| Provider abstraction/config/redaction | IMPLEMENTED | Commits `1c64117` onward; provider tests pass; Keystore storage path is compiled, physical Keystore test not run |
+| Device Wall/Gateway UI and Kill Switch | IMPLEMENTED / PARTIAL | Phase 2 tests pass; production wall/input path consults hybrid Kill Switch; VPN conflict is generic OS observation, not VPN-owner proof |
+| MCP/approval/audit | IMPLEMENTED / PARTIAL | Phase 3 connector registered in `UniversalToolRegistry`; 18 connector tests pass; audit is bounded in-memory and does not yet record principal identity |
+| RustDesk live sessions | BLOCKED | Provider returns `BLOCKED` with upstream gap evidence; no client integration or invented binaries |
+| QuickDesk | NOT_IMPLEMENTED | Evaluation-only provider has empty capability set; operations return `NOT_IMPLEMENTED` |
+| Headscale external Tailscale path | CONFIG/GUIDANCE IMPLEMENTED; LIVE NOT TESTED | App stores intended URL/device/routes/DNS/exit node; external Tailscale app owns the tunnel; no live control/status integration |
+| Provider tests and protocol tests | VERIFIED locally | Phase-specific suites pass; `:remote-protocol:test` passes 72 tests |
+| Full app unit suite on current sandbox | PARTIAL | 1,139 tests collected; 168 failures due Robolectric native runtime unsupported on Linux/aarch64; one source-token retirement test was fixed and passes targeted rerun |
+| Lint, debug APK, unsigned release, ARM32 inspection | PENDING at time of this report update | Local combined Gradle validation was still running; cite its eventual result and the post-push CI workflow only after completion |
+| Physical device and live remote/VPN functionality | NOT TESTED | No Galaxy M10 or live authorized service was available |
 
 ## Related documentation
 

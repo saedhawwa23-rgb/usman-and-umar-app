@@ -34,6 +34,28 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Install Gradle retry helper (Maven Central 429 mitigation)
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          cat > "$RUNNER_TEMP/bin/gradle-retry" <<'EOF'
+          #!/usr/bin/env bash
+          set -uo pipefail
+          attempt=1
+          max_attempts=4
+          until ./gradlew "$@"; do
+            if [ "$attempt" -ge "$max_attempts" ]; then
+              echo "Gradle failed after ${attempt} attempts" >&2
+              exit 1
+            fi
+            delay=$((attempt * 20))
+            echo "Gradle attempt ${attempt} failed; retrying in ${delay}s (Maven Central 429 mitigation)" >&2
+            sleep "$delay"
+            attempt=$((attempt + 1))
+          done
+          EOF
+          chmod +x "$RUNNER_TEMP/bin/gradle-retry"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
       - name: Configure permanent debug signing
         env:
           DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
@@ -87,12 +109,12 @@ jobs:
           ORG_GRADLE_PROJECT_DEBUG_STORE_PASSWORD: android
           ORG_GRADLE_PROJECT_DEBUG_KEY_ALIAS: androiddebugkey
           ORG_GRADLE_PROJECT_DEBUG_KEY_PASSWORD: android
-        run: ./gradlew assembleDebug --stacktrace
+        run: gradle-retry assembleDebug --stacktrace
 
       - name: Run unit tests (time-bounded)
         id: tests
         timeout-minutes: 15
-        run: ./gradlew testDebugUnitTest --stacktrace
+        run: gradle-retry testDebugUnitTest --stacktrace
 
       - name: Verify package, signature, and bundled PRoot asset
         shell: bash
@@ -115,6 +137,9 @@ jobs:
           actual_sha1=$(printf '%s\n' "$certs" | awk -F': ' '/certificate SHA-1 digest:/{print toupper($2); exit}')
           test -n "$actual_sha1" && test "${actual_sha1//:/}" = "${expected_sha1//:/}"
           unzip -l "$apk" | grep -F 'assets/proot/proot'
+          # Phase 4 ARM32 artifact inspection
+          unzip -l "$apk" | grep -F 'lib/armeabi-v7a/' | tee "$out/APK_NATIVE_LIBS.txt"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$apk" | grep -F "sdkVersion:'28'"
           unzip -p "$apk" assets/proot/proot > /tmp/proot-from-apk
           file /tmp/proot-from-apk | tee "$out/PROOT_ELF.txt"
           grep -E 'ELF 32-bit.*ARM.*EABI5.*statically linked' "$out/PROOT_ELF.txt"

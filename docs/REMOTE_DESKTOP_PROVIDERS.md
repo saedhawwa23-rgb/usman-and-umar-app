@@ -4,10 +4,11 @@ This page distinguishes repository features from upstream projects that are mere
 
 | Provider | Repository evidence | Current status | Capability claims allowed |
 |---|---|---|---|
-| Existing desktop agent / LAN agent | `RemoteControlCoordinator`, `RemoteSessionManager`, `RemoteControlService`, `LanRemoteClient`, `LanRemoteControlServer`, `RemoteApprovalGate`, `KeystorePairedDesktopStore`, and related tests | PARTIAL — code exists; current tests/live device and LAN paths were not run in this sandbox | Existing code path only; don't infer WAN discovery, file transfer, or live online state |
+| Existing desktop agent / LAN agent | Existing remote client/session stack plus `ExistingDesktopAgentProvider` registered in `RemoteAccessProviderRegistry`; MCP routes per device | IMPLEMENTED / PARTIAL — adapter and provider-reported status/actions exist; the production connected-device probe currently fails closed to no connected ID, and live LAN/device path is not tested | Paired devices may be listed; status is AVAILABLE unless a real connected ID is wired; screenshots/input require a real connected session and existing owner input permission |
 | FreeRDP/aRDP/bVNC | Vendored bVNC/aRDP and FreeRDP source/dependency setup; current app Gradle depends on `:bVNC` | PARTIAL — integration sources exist; Gradle test/build currently blocked by sandbox toolchain | RDP client only where the existing screen path demonstrably launches it; not RustDesk protocol compatibility |
-| RustDesk self-hosted | Separate upstream `hbbs`/`hbbr`; templates at `infra/rustdesk-server/` | PARTIAL — server template only; no RustDesk client integration in this app | Server installation and settings can be documented; this app must not claim it can connect/control through RustDesk |
-| QuickDesk | Separate upstream MIT-licensed project with `quickdesk-android` Flutter client; ARM32/ARM64 build instructions and minSdk 24 are documented upstream | BLOCKED as an app provider pending build/test in this repository and a supported app-to-app integration contract | Do not show live provider presence or expose connection actions yet |
+| RustDesk self-hosted | `RustDeskConfig`, Keystore-backed `ProviderConfigStore`, `RustDeskProvider`, validated fields, UI, and MCP per-provider routing | CONFIG IMPLEMENTED; live session **BLOCKED** with upstream-gap evidence | Configured ID may be shown as BLOCKED; no session, screenshot, input or status is claimed to work |
+| QuickDesk | Registered `QuickDeskProvider` with zero capabilities, evaluation-only ID, structured `NOT_IMPLEMENTED` results | EVALUATION ONLY / NOT_IMPLEMENTED | Do not show live presence or offer operational session actions |
+| Headscale via external Tailscale | `HeadscaleGatewayConfig`, gateway UI/conflict observer, local-only teardown, gateway MCP status/guidance tools | CONFIG/GUIDANCE IMPLEMENTED; live VPN management NOT_IMPLEMENTED / NOT TESTED | Tailscale app owns VPN; this app cannot report live routes/exit-node/ACL state or disconnect it |
 
 ## RustDesk evaluation
 
@@ -25,7 +26,7 @@ The QuickDesk source has not been cloned, built, tested, packaged or launched by
 
 The repository already contains the session lifecycle, LAN agent, remote RDP client, approval boundary, device pairing keys, reconnect code, remote UI, and an existing gateway/VPN service. Extend those boundaries; do not add a second session manager. Remote desktop sessions and VPN gateway sessions must remain distinct lifecycles. Provider adapters should report explicit booleans/capabilities derived from a real connected transport, and revocation must call the relevant provider rather than only deleting a local card.
 
-The future MCP surface (`remote_desktop.list_devices`, `.get_status`, `.capture_screenshot`, `.send_input`, `.start_session`, `.end_session`) is not a claim of current registration. Screenshots, control input and session starts must flow through the repository's existing human approval and audit systems once the tools are implemented. Passwords/keys/tokens must never appear in logs or audit records.
+The built-in `RemoteDesktopMcpConnector` is registered with the existing `UniversalToolRegistry`. It exposes `remote_desktop.list_devices`, `get_status`, `capture_screenshot`, `send_input`, `start_session`, `end_session` and `gateway.status`, `connect`, `disconnect`, `list_exit_nodes`, `select_exit_node`, `list_routes` using the registry's canonical connector tool names. Sensitive/mutating operations use the existing Human Approval risk gate and the connector rechecks the approval marker. Audit events are redacted and contain event ID, device ID, action, timestamp, approval state, result and provider; audit storage is in-memory only. Unsupported live operations return structured `BLOCKED`/`NOT_IMPLEMENTED`. No passwords/keys/tokens, typed input, or screenshot bytes enter hybrid audit events.
 
 ## Verification state
 
@@ -35,7 +36,9 @@ The future MCP surface (`remote_desktop.list_devices`, `.get_status`, `.capture_
 - RustDesk Android AAR/library integration: BLOCKED / not established by reviewed sources.
 - RustDesk server Compose deployment and client connection: NOT TESTED.
 - Existing desktop agent live connectivity: NOT TESTED.
-- Local tests/lint/APK: BLOCKED by the missing Java compiler and Android SDK in this sandbox. Final-commit PR CI passed unit tests, debug build, lint, and unsigned release build; the API 28 test report says no compatible device was connected. See [`REMOTE_ACCESS_BASELINE_AUDIT.md`](REMOTE_ACCESS_BASELINE_AUDIT.md) for exact runs and artifact checksum.
+- Provider unit tests (including 18 MCP connector tests): VERIFIED locally; `:remote-protocol:test` also passes. The full app unit suite is PARTIAL on this ARM64 sandbox: 168 unrelated failures are Robolectric native-runtime incompatibility on Linux/aarch64, and one security-source test was corrected and then passed.
+- Local lint/debug/unsigned-release verification: run is pending at the time of this documentation update; only its completed result and new CI run may be cited as evidence.
+- Physical Galaxy M10, live LAN desktop, RustDesk session, and live Headscale/Tailscale enrollment/routing: NOT TESTED. RustDesk live session remains BLOCKED. API 28 emulator evidence remains dependent on an actual connected API 28 test device, not a successful wrapper job.
 
 ## Upstream sources
 

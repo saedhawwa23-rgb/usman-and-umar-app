@@ -164,3 +164,21 @@ No RustDesk, QuickDesk, or Headscale implementation or deployment assets were pr
 - The uploaded API 28 instrumented-test report records `No compatible devices connected`; do not count that as an API 28 emulator or Galaxy M10 verification.
 - The separate push CI run 51057760831 failed during Maven Central resolution after HTTP 429 responses. The manual debug-QA dispatch 51057771789 failed resolving KSP from Maven Central before build/test and did not upload its own artifact.
 - The successful PR run did upload debug artifact `usman-and-umar-debug-apk`. The retrieved APK passed ZIP integrity validation, contains `armeabi-v7a` and `arm64-v8a` native-library directories, is 260,800,456 bytes, and has SHA-256 `0a739cce9712e68176a4a054dfd2abb091513e7cd453f25358cafff1486a214a`. This verifies packaging, not installation or runtime on a physical device.
+
+## Implementation continuation (Phases 1–4)
+
+This continuation records code added after the accepted Phase Zero audit above; it does not revise or repeat the baseline audit.
+
+| Area | Status | Repository evidence | Validation boundary |
+|---|---|---|---|
+| Provider abstraction/config (Phase 1) | IMPLEMENTED | `core/remote/provider/RemoteAccessProvider.kt`, secure provider config stores, RustDesk/Headscale validation and credential redactor; commits `1c64117` and descendants | JVM serialization, validation, and redaction tests pass; Android Keystore-backed path is compiled but not exercised on a physical device |
+| Device Wall, gateway state/UI, Kill Switch (Phase 2) | IMPLEMENTED / PARTIAL | Provider-reported wall and capability-driven actions; VPN-slot conflict seam; local-only gateway teardown; hybrid Kill Switch coordination | Unit tests cover routing, conflict, validation, reconnect cancellation, ephemeral secret clearing and audit. Android VPN ownership and device lifecycle remain NOT TESTED |
+| Remote desktop/gateway MCP tools (Phase 3) | IMPLEMENTED / PARTIAL | Built-in `RemoteDesktopMcpConnector` is registered in `UniversalToolRegistry`; sensitive tools use existing risk/approval gate and re-check approval; audit events include event ID, device, action, time, approval, result and provider | 18 connector tests pass. Existing desktop-agent transport operations use the existing client; RustDesk live sessions are BLOCKED with upstream-gap evidence; QuickDesk operations are NOT_IMPLEMENTED; Headscale connection/exit-node application remains external/manual |
+| CI reliability (Phase 4) | IMPLEMENTED; CI run pending | `android-ci.yml` and `hybrid-task-apk.yml` use Gradle dependency cache plus exponential retry/backoff; debug APK inspection verifies API/package/ARM32 and records SHA-256; unsigned R8 release verification remains enabled without signing secrets | Workflow YAML parses. Local provider tests pass. Full suite on this ARM64 sandbox has Robolectric native-runtime failures; current CI run is required for authoritative green CI. |
+| Docs/status (Phase 5) | IN PROGRESS at this commit | `HEADSCALE_GATEWAY.md`, `REMOTE_ACCESS_ARCHITECTURE.md`, `REMOTE_ACCESS_IMPLEMENTATION_REPORT.md`, and `REMOTE_DESKTOP_PROVIDERS.md` are being aligned with actual implementation | Use the current feature-branch CI run and artifact—not historical run 51057781164—as final evidence after push. |
+
+### Current verification constraints
+
+- Local `:app:testDebugUnitTest` collected 1,139 tests; 168 failed with the pre-existing Robolectric native-runtime error `Robolectric native runtime is not supported on Linux (aarch64)`. One unrelated retirement test exposed a forbidden implementation-name token in a source comment; the comment was corrected and that test now passes. The provider suite, including all 18 MCP connector tests, and `:remote-protocol:test` pass.
+- Physical Samsung Galaxy M10, live RustDesk, and live Headscale/Tailscale enrollment/routing remain **NOT TESTED**. RustDesk client session remains **BLOCKED**; no native binary/JNI integration was fabricated. Headscale remains **HEADSCALE_VIA_TAILSCALE_CLIENT**, with the external Tailscale app owning VPN connectivity.
+- This implementation continuation must not inherit the old baseline artifact checksum or CI result as evidence for new commits; report the actual Phase 4 workflow run, artifact URL and SHA-256 after it completes.
